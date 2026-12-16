@@ -29,6 +29,9 @@ target_include_directories(torrent_napi PRIVATE
     ${PREBUILT_DIR}/include
 )
 
+# OHOS musl 下 boost 头（sp_thread_sleep 等）需要 _GNU_SOURCE 才有 pthread_setcancelstate 声明
+target_compile_definitions(torrent_napi PRIVATE _GNU_SOURCE)
+
 target_link_libraries(torrent_napi PUBLIC
     ${PREBUILT_DIR}/lib/libtorrent-rasterbar.a
     ${PREBUILT_DIR}/lib/libssl.a

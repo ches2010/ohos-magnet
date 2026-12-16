@@ -109,7 +109,7 @@ if [ -z "${LT_A}" ]; then
     -DOPENSSL_SSL_LIBRARY="${WORK}/stage/openssl/lib/libssl.a" \
     -DOPENSSL_CRYPTO_LIBRARY="${WORK}/stage/openssl/lib/libcrypto.a" \
     -DBoost_INCLUDE_DIR="${BOOST_DIR}" \
-    -DCMAKE_CXX_FLAGS="-fPIC"
+    -DCMAKE_CXX_FLAGS="-fPIC -D_GNU_SOURCE"
   cmake --build "${WORK}/lt-build" -j"${JOBS}"
   LT_A="$(find "${WORK}/lt-build" -name 'libtorrent-rasterbar.a' | head -1)"
 fi

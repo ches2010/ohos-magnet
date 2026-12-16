@@ -1,0 +1,102 @@
+# AGENTS.md — ohos-magnet Agent 接入指引
+
+> 入口文档。任何 AI Agent / 新协作者接手本仓库时**先读这里**，再读 `docs/agent/接入指引.md`。
+> 状态快照：2026-12-17 · 当前里程碑：M1（代码已入库，**待构建机验证**）
+
+## 0. 一句话
+
+HarmonyOS 7.0+ 的磁力链接**在线解析 + 在线播放**客户端：
+`ArkTS UI` → `NAPI` → `libtorrent 2.x (C++)` → `本地 127.0.0.1 HTTP Range` → `AVPlayer`。
+
+> 工具类客户端：不内置、不提供任何资源或索引。
+
+## 1. 当前状态
+
+| 里程碑 | 状态 | 说明 |
+|---|---|---|
+| M1 引擎打通 | 🟡 代码完成，**未编译验证** | 交叉编译脚本 + NAPI + ArkTS 验证页已入库；需在有 OHOS NDK 的机器跑一遍 |
+| M2 文件选择 / 持久化 | ⬜ 未开始 | |
+| M3 边下边播 | ⬜ 未开始 | |
+| M4 体验补齐 | ⬜ 未开始 | 后台保活 / 诊断 / 字幕 |
+| M5 兼容性收口 | ⬜ 未开始 | |
+
+## 2. 动工前 30 秒
+
+1. 读 `docs/技术方案_v0.1.md`（架构、选型理由、详细设计）
+2. 读 `docs/M1-执行与验收.md`（M1 步骤、验收标准、未验证清单）
+3. 读 `docs/agent/接入指引.md`（环境约束、任务卡、编码约定、交接协议）
+4. 确认你的环境：
+
+```bash
+echo "${OHOS_NDK:-<unset>}"
+ls "${OHOS_NDK}/llvm/bin/clang" 2>/dev/null
+```
+
+**没有 NDK 的沙箱只能改代码 / 文档 / 评审**——不许写"已编译通过 / 已真机验证"。
+
+## 3. 仓库地图
+
+```text
+AGENTS.md                         ← 你在这里
+README.md
+docs/技术方案_v0.1.md
+docs/M1-执行与验收.md
+docs/agent/接入指引.md
+scripts/build-libtorrent-ohos.sh  ← OpenSSL + libtorrent → prebuilt/
+entry/src/main/cpp/
+  CMakeLists.txt                  ← 链接 prebuilt 静态库 + napi/hilog
+  torrent_napi.cpp                ← NAPI 全部导出
+  prebuilt/arm64-v8a/             ← 不入库（.gitignore）
+entry/src/main/ets/
+  entryability/EntryAbility.ets
+  model/Magnet.ets                ← 磁力解析（hex + base32）
+  service/TorrentService.ets      ← NAPI 封装
+  pages/Index.ets                 ← M1 验证页
+```
+
+## 4. 硬约束（不变量）
+
+1. native → ArkTS 的 JSON 必须经 `jsonEscape()`；禁止手拼未转义字符串。
+2. `prebuilt/` 不入库，由 `scripts/build-libtorrent-ohos.sh` 生成。
+3. （M3 起）本地 HTTP 只监听 `127.0.0.1`，路径带一次性随机 token，`Cache-Control: no-store`，禁用压缩。
+4. 不内置索引 / 资源 / 搜索源；不做 DHT 爬虫；不上报用户磁力与文件名。
+5. 只写沙箱目录（`context.filesDir`）。
+6. 每次改动后同步状态表：`README.md` 的"M1 状态"表 + 本文件 §1。
+
+## 5. 常用命令
+
+```bash
+# 构建机：交叉编译（首次 20–40 分钟）
+export OHOS_NDK=/path/to/sdk/default/openharmony/native
+bash scripts/build-libtorrent-ohos.sh
+
+# 构建机：命令行出 HAP（未签名）
+export DEVECO_SDK_HOME=/path/to/sdk
+./hvigorw assembleHap --mode module -p product=default
+
+# 真机日志
+hdc shell hilog | grep -E "MagnetNapi|Magnet"
+```
+
+## 6. 下一步任务（按优先级）
+
+1. **M1-VERIFY**：在有 NDK 的机器跑 `build-libtorrent-ohos.sh` → DevEco 签名运行 → 按 `docs/M1-执行与验收.md` 验收。
+2. **M2**：文件列表勾选（`setFilePriority`）、RDB 任务表、重启恢复（`.torrent` + `.fastresume`）。
+3. **M3**：本地 Range HTTP + 顺序调度 + AVPlayer 起播 + seek。
+
+任务卡（输入 / 步骤 / 产出 / 验收 / 坑）见 `docs/agent/接入指引.md` §5。
+
+## 7. 交接协议
+
+- 提交信息用 `feat|fix|docs|chore(mN): ...`，一次提交只做一件事。
+- 不 force push `main`；大改先开分支。
+- 验证不了的东西写进"未验证项"，不写"应该没问题"。
+- 需要人拍板的（改选型 / 加依赖 / 动架构）先列 2–3 个选项并标推荐。
+- 文档改动同步更新状态表。
+
+## 8. 参考
+
+- 骨架来源：https://github.com/MrLauZeo/magnetdown
+- Rust 路线（备选）参考：https://github.com/sunjianspss/mydl
+- 鸿蒙播放器参考：https://github.com/Pilipala9919/MarcoMovie
+- libtorrent：https://www.libtorrent.org/

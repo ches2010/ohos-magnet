@@ -107,7 +107,7 @@ if [ -z "${LT_A}" ]; then
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=OFF \
     -Dbuild_tests=OFF -Dbuild_examples=OFF -Dbuild_tools=OFF -Dpython-bindings=OFF \
-    -Ddeprecated-functions=OFF \
+    -Ddeprecated-functions=ON \
     -Dencryption=ON \
     -DOPENSSL_ROOT_DIR="${WORK}/stage/openssl" \
     -DOPENSSL_INCLUDE_DIR="${WORK}/stage/openssl/include" \

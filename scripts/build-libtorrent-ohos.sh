@@ -75,6 +75,11 @@ fetch "https://github.com/arvidn/libtorrent/releases/download/v${LIBTORRENT_VER}
 [ -d "${WORK}/openssl-${OPENSSL_VER}" ] || tar -xzf "${SRC}/openssl.tar.gz" -C "${WORK}"
 BOOST_DIR="${WORK}/boost_$(echo "${BOOST_VER}" | tr '.' '_')"
 [ -d "${BOOST_DIR}" ] || tar -xjf "${SRC}/boost.tar.bz2" -C "${WORK}"
+# OHOS musl：boost sp_thread_sleep 的 Linux 分支调用 pthread_setcancelstate（OHOS 头未声明），禁用该分支
+BOOST_SLEEP="${BOOST_DIR}/boost/core/detail/sp_thread_sleep.hpp"
+if [ -f "${BOOST_SLEEP}" ]; then
+  sed -i 's/#if defined(BOOST_HAS_PTHREADS) \&\& !defined(__ANDROID__)/#if 0/' "${BOOST_SLEEP}"
+fi
 [ -d "${WORK}/libtorrent-rasterbar-${LIBTORRENT_VER}" ] || tar -xzf "${SRC}/libtorrent.tar.gz" -C "${WORK}"
 
 # --- OpenSSL（静态 libssl.a / libcrypto.a）----------------------------------

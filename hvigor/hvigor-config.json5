@@ -1,0 +1,9 @@
+{
+  // modelVersion 取 CLT 版本前三段（与 .github/workflows/build.yml 的 CLT_VERSION 对齐）
+  "modelVersion": "26.0.1",
+  "dependencies": {},
+  "execution": {},
+  "logging": {},
+  "debugging": {},
+  "nodeOptions": {}
+}

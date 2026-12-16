@@ -1,4 +1,5 @@
 .build/
+dist/
 entry/src/main/cpp/prebuilt/
 entry/.cxx/
 build/

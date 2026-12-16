@@ -1,5 +1,7 @@
 # ohos-magnet
 
+[![Build unsigned HAP](https://github.com/ches2010/ohos-magnet/actions/workflows/build.yml/badge.svg)](https://github.com/ches2010/ohos-magnet/actions/workflows/build.yml)
+
 HarmonyOS 7.0+（Stage 模型 / ArkTS + ArkUI）上的**磁力链接在线解析与在线播放**客户端。
 当前处于 **M1：引擎打通**（libtorrent 交叉编译 + NAPI 桥接 + 元数据/文件列表）。
 
@@ -12,29 +14,46 @@ HarmonyOS 7.0+（Stage 模型 / ArkTS + ArkUI）上的**磁力链接在线解析
 | `entry/src/main/cpp/` | Native 模块：`torrent_napi.cpp`（NAPI）、`CMakeLists.txt`、`prebuilt/`（不入库，脚本生成） |
 | `entry/src/main/ets/` | ArkTS：`model/Magnet.ets`（磁力解析）、`service/TorrentService.ets`（NAPI 封装）、`pages/Index.ets` |
 | `scripts/build-libtorrent-ohos.sh` | 交叉编译 OpenSSL + libtorrent → `prebuilt/arm64-v8a/` |
+| `.github/workflows/build.yml` | CI：自动编译未签名 HAP，tag 触发自动发布 Release |
+| `hvigor/hvigor-config.json5` | hvigor modelVersion（与 CLT 版本前三段对齐） |
 | `docs/技术方案_v0.1.md` | 总体技术方案 |
 | `docs/M1-执行与验收.md` | M1 步骤、验收标准、待验证项 |
+| `docs/CI.md` | CI / 发布 / 签名安装说明 |
 
-## M1 状态
+## 构建产物（未签名 HAP）
 
-| 项 | 状态 |
+- 产物名：`entry-default-unsigned.hap`，发布时重命名为 `ohos-magnet-<versionName>-unsigned.hap`，并附 `.sha256`。
+- **全部产物都是未签名 HAP**：`build-profile.json5` 的 `signingConfigs` 为空，构建天然不签名；签名由取包者用自己的证书 / Profile 完成。
+- 安装前必须签名（见 `docs/CI.md`「安装（签名）」）。
+
+## CI：GitHub Actions 自动编译并发布
+
+- 工作流：`.github/workflows/build.yml`
+- 工具链：华为 **Command Line Tools 最新版**（`CLT_VERSION: 26.0.1.450`）
+- 触发：
+
+| 事件 | 行为 |
 |---|---|
-| 交叉编译脚本 | ✅ 已入库（**未在本机验证**：生成环境无 OHOS NDK） |
-| NAPI 源码（init/addMagnet/poll/listFiles/pause/resume/remove/shutdown/version） | ✅ 已入库 |
-| ArkTS 最小验证页（粘贴磁力 → 列出文件） | ✅ 已入库 |
-| 真机验证（加磁力 → 拿到文件列表） | ⏳ 待构建机执行，见 `docs/M1-执行与验收.md` |
+| push `main` / PR | 构建 + 上传 artifact（该次 run → Artifacts → `ohos-magnet-unsigned-hap`） |
+| push tag `v*` | 构建 + 创建 **GitHub Release**，附 HAP 与 sha256 |
+| 手动 | Actions → Build unsigned HAP → Run workflow |
 
-## 快速开始（构建机）
+- 流程：安装 CLT（`ErBWs/setup-ohos`，带 SDK 缓存）→ 缓存 / 构建 libtorrent（OpenSSL + libtorrent → OHOS arm64，按脚本哈希缓存）→ `ohpm install --all` → `hvigorw assembleHap -p buildMode=release` → 收集未签名 HAP。
+
+发版：
 
 ```bash
-# 1. 指向 OHOS native SDK（需含 llvm/ 与 sysroot/）
-export OHOS_NDK=/path/to/sdk/default/openharmony/native
-bash scripts/build-libtorrent-ohos.sh          # 首次约 20–40 分钟
+git tag v0.1.0 && git push origin v0.1.0
+```
 
-# 2. DevEco Studio 打开仓库根目录，按提示同步
-#    build-profile.json5 里的 compileSdkVersion / compatibleSdkVersion 需改成你本地 7.0 SDK 对应值
+## 本地构建（无 CI 时）
 
-# 3. 自动签名后运行到真机，粘贴磁力 → 应出现文件列表
+```bash
+export OHOS_NDK=/path/to/sdk/default/openharmony/native   # 或 CLT 的 sdk/default/openharmony/native
+bash scripts/build-libtorrent-ohos.sh
+export DEVECO_SDK_HOME=/path/to/sdk
+ohpm install --all
+hvigorw --no-daemon assembleHap --mode module -p product=default -p buildMode=release
 ```
 
 ## 路线图

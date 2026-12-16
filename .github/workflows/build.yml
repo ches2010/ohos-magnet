@@ -1,0 +1,182 @@
+name: Build unsigned HAP
+
+# 产物：entry-default-unsigned.hap（arm64-v8a，未签名）
+# 触发：
+#   - push main / PR：构建 + 上传 artifact
+#   - push tag v*：额外创建 GitHub Release 并附加 HAP 与 sha256
+#   - workflow_dispatch：手动触发
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hap-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  # 华为 Command Line Tools 版本（当前最新，2026-12-13 发布）
+  # 升级时同步修改 hvigor/hvigor-config.json5 与 oh-package.json5 的 modelVersion（取前三段）
+  CLT_VERSION: "26.0.1.450"
+
+jobs:
+  build:
+    name: Build unsigned release HAP
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup HarmonyOS Command Line Tools ${{ env.CLT_VERSION }}
+        uses: ErBWs/setup-ohos@4dbb63025116eb6165ceac58a4bf47cbdc5ac721  # v2（pin commit）
+        with:
+          version: ${{ env.CLT_VERSION }}
+          cache: true
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libncurses5
+
+      - name: Resolve OHOS NDK and show toolchain
+        run: |
+          set -euo pipefail
+          NDK=""
+          for c in "${OHOS_NDK_HOME:-}/native" "${HOS_SDK_HOME:-}/default/openharmony/native" "${HOS_SDK_HOME:-}/openharmony/native"; do
+            if [ -d "$c/llvm" ]; then NDK="$c"; break; fi
+          done
+          if [ -z "$NDK" ]; then
+            echo "::error::未找到 OHOS native SDK（llvm）。HOS_SDK_HOME=$HOS_SDK_HOME"
+            ls -la "$HOS_SDK_HOME" 2>/dev/null || true
+            exit 1
+          fi
+          echo "OHOS_NDK=$NDK" >> "$GITHUB_ENV"
+          echo "NDK=$NDK"
+          command -v hvigorw && (hvigorw --version || true)
+          command -v ohpm && (ohpm --version || true)
+          node --version
+
+      - name: Cache libtorrent prebuilt
+        id: prebuilt
+        uses: actions/cache@v6
+        with:
+          path: entry/src/main/cpp/prebuilt
+          key: prebuilt-${{ runner.os }}-${{ env.CLT_VERSION }}-${{ hashFiles('scripts/build-libtorrent-ohos.sh') }}
+
+      - name: Build libtorrent (OpenSSL + libtorrent -> OHOS arm64)
+        if: steps.prebuilt.outputs.cache-hit != 'true'
+        run: bash scripts/build-libtorrent-ohos.sh
+
+      - name: Install ohpm dependencies
+        run: |
+          ohpm config set registry https://ohpm.openharmony.cn/ohpm/ || true
+          ohpm install --all
+
+      - name: Build unsigned release HAP
+        run: |
+          set -euo pipefail
+          export DEVECO_SDK_HOME="$HOS_SDK_HOME"
+          hvigorw --no-daemon assembleHap --mode module -p product=default -p buildMode=release
+          ls -lh entry/build/default/outputs/default/ || true
+          find entry/build/default/outputs -name '*.hap' -print || true
+
+      - name: Collect artifact
+        id: collect
+        run: |
+          set -euo pipefail
+          HAP="$(find entry/build/default/outputs -name '*-unsigned.hap' | head -n1)"
+          if [ -z "$HAP" ]; then
+            echo "::error::未找到 unsigned HAP"
+            find entry/build -name '*.hap' -print 2>/dev/null || true
+            exit 1
+          fi
+          case "$HAP" in
+            *-unsigned.hap) ;;
+            *) echo "::error::HAP 不是未签名产物：$HAP"; exit 1 ;;
+          esac
+          VERSION="$(sed -n 's/.*"versionName"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' AppScope/app.json5 | head -n1)"
+          VERSION="${VERSION:-0.0.0}"
+          mkdir -p dist
+          NAME="ohos-magnet-${VERSION}-unsigned.hap"
+          cp "$HAP" "dist/$NAME"
+          (cd dist && sha256sum "$NAME" > "$NAME.sha256")
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          ls -lh dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ohos-magnet-unsigned-hap
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### unsigned HAP"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| Command Line Tools | ${CLT_VERSION} |"
+            echo "| 产物 | ${{ steps.collect.outputs.name || '（未生成）' }} |"
+            echo "| 版本 | ${{ steps.collect.outputs.version || '-' }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Publish GitHub Release (unsigned HAP)
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ohos-magnet-unsigned-hap
+          path: dist
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          body: |
+            ## 产物
+
+            - `ohos-magnet-<version>-unsigned.hap`：**未签名** release HAP（arm64-v8a）
+            - `*.sha256`：校验值
+
+            ## 安装（需自行签名）
+
+            未签名 HAP 不能直接 `hdc install`，请用自己的证书 / Profile 签名：
+
+            1. DevEco Studio 打开工程 → 自动签名（华为账号）→ 运行；
+            2. 或使用 Command Line Tools 内的 `hap-sign-tool` 本地签名：
+
+               ```bash
+               hap-sign-tool sign-app -keyAlias <alias> -signAlg SHA256withECDSA -mode localSign \
+                 -appCertFile <cert.pem> -profileFile <profile.p7b> \
+                 -inFile ohos-magnet-<version>-unsigned.hap -keystoreFile <keystore.p12> \
+                 -outFile ohos-magnet-<version>-signed.hap -keyPwd <***> -keystorePwd <***>
+               ```
+
+            然后 `hdc install ohos-magnet-<version>-signed.hap`。

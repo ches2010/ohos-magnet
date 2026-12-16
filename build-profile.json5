@@ -1,14 +1,21 @@
-// TODO: compileSdkVersion / compatibleSdkVersion 按本地 DevEco 与 HarmonyOS 7.0 SDK 调整
+// 目标：HarmonyOS 7.0+（target API 26）
+// 产物：未签名 HAP（signingConfigs 为空 → 构建天然不签名，签名由取包者自行完成）
+// 版本号与 .github/workflows/build.yml 的 CLT_VERSION / hvigor modelVersion 保持同一代际
 {
   "app": {
     "signingConfigs": [],
     "products": [
       {
         "name": "default",
-        "signingConfig": "default",
-        "compileSdkVersion": 15,
-        "compatibleSdkVersion": "5.0.0(12)",
-        "runtimeOS": "HarmonyOS"
+        "targetSdkVersion": "26.0.0",
+        "compatibleSdkVersion": "6.1.0(23)",
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "strictMode": {
+            "caseSensitiveCheck": true,
+            "useNormalizedOHMUrl": true
+          }
+        }
       }
     ],
     "buildModeSet": [

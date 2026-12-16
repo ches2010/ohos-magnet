@@ -1,6 +1,11 @@
 {
-  "modelVersion": "5.0.0",
-  "description": "ohos-magnet",
+  "modelVersion": "26.0.1",
+  "name": "ohos-magnet",
+  "version": "0.1.0",
+  "description": "HarmonyOS magnet link parser & player",
+  "main": "",
+  "author": "",
+  "license": "",
   "dependencies": {},
   "devDependencies": {}
 }

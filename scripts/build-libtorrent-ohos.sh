@@ -68,7 +68,8 @@ fetch() { # url out
 
 SRC="${WORK}/src"
 fetch "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VER}/openssl-${OPENSSL_VER}.tar.gz" "${SRC}/openssl.tar.gz"
-fetch "https://archives.boost.io/release/${BOOST_VER}/source/boost_${BOOST_VER}.tar.bz2" "${SRC}/boost.tar.bz2"
+BOOST_TARBALL="boost_$(echo "${BOOST_VER}" | tr '.' '_')"
+fetch "https://archives.boost.io/release/${BOOST_VER}/source/${BOOST_TARBALL}.tar.bz2" "${SRC}/boost.tar.bz2"
 fetch "https://github.com/arvidn/libtorrent/releases/download/v${LIBTORRENT_VER}/libtorrent-rasterbar-${LIBTORRENT_VER}.tar.gz" "${SRC}/libtorrent.tar.gz"
 
 [ -d "${WORK}/openssl-${OPENSSL_VER}" ] || tar -xzf "${SRC}/openssl.tar.gz" -C "${WORK}"

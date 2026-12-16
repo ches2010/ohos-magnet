@@ -1,0 +1,11 @@
+.build/
+entry/src/main/cpp/prebuilt/
+entry/.cxx/
+build/
+oh_modules/
+node_modules/
+.hvigor/
+local.properties
+*.hap
+.idea/
+.DS_Store

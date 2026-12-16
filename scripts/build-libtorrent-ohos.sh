@@ -81,10 +81,10 @@ if [ ! -f "${WORK}/stage/openssl/lib/libcrypto.a" ]; then
   echo ">> building OpenSSL ${OPENSSL_VER}"
   (
     cd "${WORK}/openssl-${OPENSSL_VER}"
-    CC="${WORK}/toolchain/ohos-cc" \
-    AR="${OHOS_NDK}/llvm/bin/llvm-ar" \
-    RANLIB="${OHOS_NDK}/llvm/bin/llvm-ranlib" \
     ./Configure linux-aarch64 no-shared no-tests no-apps no-docs \
+      CC="${WORK}/toolchain/ohos-cc" \
+      AR="${OHOS_NDK}/llvm/bin/llvm-ar" \
+      RANLIB="${OHOS_NDK}/llvm/bin/llvm-ranlib" \
       --prefix="${WORK}/stage/openssl" --openssldir="${WORK}/stage/openssl/ssl"
     make -j"${JOBS}" build_libs
     make install_sw

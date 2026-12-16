@@ -50,7 +50,7 @@ jobs:
       - name: Install system libraries
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libncurses5
+          sudo apt-get install -y --no-install-recommends libgl1 libx11-6
 
       - name: Resolve OHOS NDK and show toolchain
         run: |

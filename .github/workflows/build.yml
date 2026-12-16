@@ -41,11 +41,52 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup HarmonyOS Command Line Tools ${{ env.CLT_VERSION }}
-        uses: ErBWs/setup-ohos@4dbb63025116eb6165ceac58a4bf47cbdc5ac721  # v2（pin commit）
+      - name: Cache HarmonyOS Command Line Tools
+        id: clt-cache
+        uses: actions/cache@v6
         with:
-          version: ${{ env.CLT_VERSION }}
-          cache: true
+          path: ~/ohos-sdk
+          key: ohos-sdk-${{ runner.os }}-${{ runner.arch }}-${{ env.CLT_VERSION }}
+          save-always: true
+
+      - name: Download and install HarmonyOS Command Line Tools ${{ env.CLT_VERSION }}
+        if: steps.clt-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/ohos-sdk"
+          cd "$HOME/ohos-sdk"
+          ok=0
+          for i in 1 2 3 4; do
+            rm -f ohos-sdk-linux-amd64.tar.gz*
+            if gh release download "${CLT_VERSION}" -p "ohos-sdk-linux-amd64.tar.gz.*" -R ErBWs/ohos-sdk; then
+              ok=1; break
+            fi
+            echo "download attempt $i failed, retry in $((i*15))s"
+            sleep $((i*15))
+          done
+          test "$ok" = 1
+          cat ohos-sdk-linux-amd64.tar.gz.[a-z][a-z] > ohos-sdk-linux-amd64.tar.gz
+          sha256sum -c ohos-sdk-linux-amd64.tar.gz.sha256
+          tar -xzf ohos-sdk-linux-amd64.tar.gz
+          rm -f ohos-sdk-linux-amd64.tar.gz*
+          ls "$HOME/ohos-sdk/command-line-tools"
+
+      - name: Configure HarmonyOS toolchain environment
+        run: |
+          set -euo pipefail
+          CLT="$HOME/ohos-sdk/command-line-tools"
+          test -x "$CLT/bin/ohpm"
+          test -x "$CLT/bin/hvigorw"
+          {
+            echo "HOS_SDK_HOME=$CLT/sdk"
+            echo "OHOS_NDK_HOME=$CLT/sdk/default/openharmony"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$CLT/bin"
+            echo "$CLT/tool/node/bin"
+          } >> "$GITHUB_PATH"
 
       - name: Install system libraries
         run: |
@@ -76,6 +117,7 @@ jobs:
         with:
           path: entry/src/main/cpp/prebuilt
           key: prebuilt-${{ runner.os }}-${{ env.CLT_VERSION }}-${{ hashFiles('scripts/build-libtorrent-ohos.sh') }}
+          save-always: true
 
       - name: Build libtorrent (OpenSSL + libtorrent -> OHOS arm64)
         if: steps.prebuilt.outputs.cache-hit != 'true'

@@ -1,31 +1,37 @@
-// ohos-magnet · M1
-// libtorrent <-> ArkTS NAPI 桥接（会话 / 加磁力 / 轮询 / 文件列表）
-// 相比参考项目 magnetdown 的改进：
-//   1. JSON 统一走 jsonEscape（修复 name 含引号导致 poll() 解析失败的 bug）
-//   2. poll() 额外清空 alert 队列，避免积压
-//   3. 增加 listFiles / shutdown / version；init 支持 listen_interfaces 与 DHT 配置
+// ohos-magnet · M2
+// libtorrent <-> ArkTS NAPI 桥接
+// M1: init / addMagnet / poll / listFiles / pause / resume / remove / shutdown / version
+// M2: setFilePriority / saveState(fastresume + .torrent) / restoreTask / resumeSaved 状态
+//     init(saveDir) 会建立 <saveDir>/resume 与 <saveDir>/meta 子目录
+#include <atomic>
 #include <cstdio>
 #include <cstring>
-#include <atomic>
 #include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include <sys/stat.h>
+#include <sys/types.h>
+
 #include <napi/native_api.h>
 #include <hilog/log.h>
 
 #include <libtorrent/add_torrent_params.hpp>
 #include <libtorrent/alert_types.hpp>
+#include <libtorrent/download_priority.hpp>
 #include <libtorrent/file_storage.hpp>
 #include <libtorrent/magnet_uri.hpp>
+#include <libtorrent/read_resume_data.hpp>
 #include <libtorrent/session.hpp>
 #include <libtorrent/settings_pack.hpp>
+#include <libtorrent/span.hpp>
 #include <libtorrent/torrent_handle.hpp>
 #include <libtorrent/torrent_info.hpp>
 #include <libtorrent/torrent_status.hpp>
 #include <libtorrent/version.hpp>
+#include <libtorrent/write_resume_data.hpp>
 
 #undef LOG_DOMAIN
 #undef LOG_TAG
@@ -40,8 +46,13 @@ std::mutex g_mutex;
 lt::session *g_session = nullptr;
 std::string g_save_dir;
 std::map<int, lt::torrent_handle> g_handles;
-std::map<int, std::string> g_magnet;   // taskId -> 原始磁力（便于重启重加）
+std::map<int, std::string> g_magnet;
+std::map<int, std::string> g_resume_path;    // 最近一次 saveState 的目标路径
+std::map<int, std::string> g_torrent_path;   // 可选：.torrent 目标路径
+std::map<int, bool> g_resume_saved;          // 最近一次 saveState 是否已完成
 std::atomic<int> g_next_id{1};
+
+// ---------------- 基础工具 ----------------
 
 std::string jsonEscape(const std::string &in)
 {
@@ -67,38 +78,46 @@ std::string jsonEscape(const std::string &in)
     return out;
 }
 
-const char *stateName(const lt::torrent_status &st)
+bool ensureDir(const std::string &path)
 {
-    if (st.errc) return "error";
-    if (st.paused) return "paused";
-    switch (st.state) {
-        case lt::torrent_status::checking_files:      return "queued";
-        case lt::torrent_status::downloading_metadata: return "fetching_metadata";
-        case lt::torrent_status::downloading:          return "downloading";
-        case lt::torrent_status::finished:
-        case lt::torrent_status::seeding:              return "completed";
-        case lt::torrent_status::allocating:           return "queued";
-        default:                                        return "queued";
+    if (path.empty()) return false;
+    std::string cur;
+    for (size_t i = 0; i < path.size(); ++i) {
+        cur += path[i];
+        if (path[i] == '/' || i + 1 == path.size()) {
+            if (cur.size() > 1) {
+                mkdir(cur.c_str(), 0755);
+            }
+        }
     }
+    struct stat st {};
+    return ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-std::string statusToJson(int id, const lt::torrent_status &st)
+bool writeFile(const std::string &path, const char *data, size_t len)
 {
-    std::ostringstream ss;
-    ss << "{\"id\":" << id
-       << ",\"name\":\"" << jsonEscape(st.name) << "\""
-       << ",\"state\":\"" << stateName(st) << "\""
-       << ",\"hasMeta\":" << (st.has_metadata ? "true" : "false")
-       << ",\"totalBytes\":" << st.total
-       << ",\"doneBytes\":" << st.total_done
-       << ",\"downRate\":" << st.download_payload_rate
-       << ",\"upRate\":" << st.upload_payload_rate
-       << ",\"peers\":" << st.num_peers
-       << ",\"seeds\":" << st.num_seeds
-       << ",\"progress\":" << st.progress
-       << ",\"error\":\"" << jsonEscape(st.errc ? st.errc.message() : "") << "\""
-       << "}";
-    return ss.str();
+    FILE *f = std::fopen(path.c_str(), "wb");
+    if (f == nullptr) return false;
+    size_t n = len > 0 ? std::fwrite(data, 1, len, f) : 0;
+    std::fclose(f);
+    return n == len;
+}
+
+bool readFile(const std::string &path, std::vector<char> &out)
+{
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (f == nullptr) return false;
+    std::fseek(f, 0, SEEK_END);
+    long sz = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    if (sz <= 0) {
+        std::fclose(f);
+        return false;
+    }
+    out.resize(static_cast<size_t>(sz));
+    size_t n = std::fread(out.data(), 1, static_cast<size_t>(sz), f);
+    std::fclose(f);
+    return n == static_cast<size_t>(sz);
 }
 
 std::string GetUtf8(napi_env env, napi_value v)
@@ -110,6 +129,25 @@ std::string GetUtf8(napi_env env, napi_value v)
     std::string out(len + 1, '\0');
     napi_get_value_string_utf8(env, v, out.data(), len + 1, &len);
     out.resize(len);
+    return out;
+}
+
+std::vector<int> GetIntArray(napi_env env, napi_value v)
+{
+    std::vector<int> out;
+    bool isArr = false;
+    if (napi_is_array(env, v, &isArr) != napi_ok || !isArr) {
+        return out;
+    }
+    uint32_t len = 0;
+    napi_get_array_length(env, v, &len);
+    for (uint32_t i = 0; i < len; ++i) {
+        napi_value el = nullptr;
+        int32_t x = 0;
+        if (napi_get_element(env, v, i, &el) == napi_ok && napi_get_value_int32(env, el, &x) == napi_ok) {
+            out.push_back(x);
+        }
+    }
     return out;
 }
 
@@ -127,15 +165,88 @@ napi_value MakeBool(napi_env env, bool b)
     return out;
 }
 
-// init(saveDir: string): boolean
+// ---------------- 状态 JSON ----------------
+
+const char *stateName(const lt::torrent_status &st)
+{
+    if (st.errc) return "error";
+    if (st.paused) return "paused";
+    switch (st.state) {
+        case lt::torrent_status::checking_files:       return "queued";
+        case lt::torrent_status::downloading_metadata: return "fetching_metadata";
+        case lt::torrent_status::downloading:          return "downloading";
+        case lt::torrent_status::finished:
+        case lt::torrent_status::seeding:              return "completed";
+        case lt::torrent_status::allocating:           return "queued";
+        default:                                        return "queued";
+    }
+}
+
+std::string statusToJson(int id, const lt::torrent_status &st, bool resumeSaved)
+{
+    std::ostringstream ss;
+    ss << "{\"id\":" << id
+       << ",\"name\":\"" << jsonEscape(st.name) << "\""
+       << ",\"state\":\"" << stateName(st) << "\""
+       << ",\"hasMeta\":" << (st.has_metadata ? "true" : "false")
+       << ",\"totalBytes\":" << st.total
+       << ",\"doneBytes\":" << st.total_done
+       << ",\"downRate\":" << st.download_payload_rate
+       << ",\"upRate\":" << st.upload_payload_rate
+       << ",\"peers\":" << st.num_peers
+       << ",\"seeds\":" << st.num_seeds
+       << ",\"progress\":" << st.progress
+       << ",\"resumeSaved\":" << (resumeSaved ? "true" : "false")
+       << ",\"error\":\"" << jsonEscape(st.errc ? st.errc.message() : "") << "\""
+       << "}";
+    return ss.str();
+}
+
+// ---------------- alert 处理（需持有 g_mutex） ----------------
+
+void processAlertsLocked()
+{
+    if (g_session == nullptr) return;
+    std::vector<lt::alert *> alerts;
+    g_session->pop_alerts(&alerts);
+    for (lt::alert *a : alerts) {
+        if (auto *sr = lt::alert_cast<lt::save_resume_data_alert>(a)) {
+            int id = -1;
+            for (const auto &kv : g_handles) {
+                if (kv.second == sr->handle) { id = kv.first; break; }
+            }
+            if (id < 0) continue;
+            auto rp = g_resume_path.find(id);
+            if (rp == g_resume_path.end() || rp->second.empty()) continue;
+            try {
+                std::vector<char> buf = lt::write_resume_data_buf(sr->params);
+                bool ok = writeFile(rp->second, buf.data(), buf.size());
+                if (ok && sr->params.ti) {
+                    auto tp = g_torrent_path.find(id);
+                    if (tp != g_torrent_path.end() && !tp->second.empty()) {
+                        std::vector<char> tbuf =
+                            lt::write_torrent_file_buf(sr->params, lt::write_torrent_flags_t{});
+                        writeFile(tp->second, tbuf.data(), tbuf.size());
+                    }
+                }
+                g_resume_saved[id] = ok;
+            } catch (const std::exception &e) {
+                LOGE("write resume data failed: %{public}s", e.what());
+                g_resume_saved[id] = false;
+            }
+        } else if (auto *sf = lt::alert_cast<lt::save_resume_data_failed_alert>(a)) {
+            LOGE("save_resume_data failed: %{public}s", sf->error.message().c_str());
+        }
+    }
+}
+
+// init(saveDir: string): boolean   （内部创建 resume/ 与 meta/ 子目录）
 napi_value Init(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
     napi_value args[1];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    if (argc < 1) {
-        return MakeBool(env, false);
-    }
+    if (argc < 1) return MakeBool(env, false);
     std::string saveDir = GetUtf8(env, args[0]);
 
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -146,14 +257,21 @@ napi_value Init(napi_env env, napi_callback_info info)
     }
     g_handles.clear();
     g_magnet.clear();
+    g_resume_path.clear();
+    g_torrent_path.clear();
+    g_resume_saved.clear();
     g_next_id = 1;
     g_save_dir = saveDir;
 
+    ensureDir(saveDir);
+    ensureDir(saveDir + "/resume");
+    ensureDir(saveDir + "/meta");
+
     try {
         lt::settings_pack pack;
-        // libtorrent 2.x: alert_category::*；若用 1.2.x 改为 alert::status_notification | alert::error_notification
         pack.set_int(lt::settings_pack::alert_mask,
-                     lt::alert_category::status | lt::alert_category::error);
+                     lt::alert_category::status | lt::alert_category::error
+                         | lt::alert_category::storage);
         pack.set_bool(lt::settings_pack::enable_dht, true);
         pack.set_int(lt::settings_pack::active_downloads, 4);
         pack.set_str(lt::settings_pack::listen_interfaces, "0.0.0.0:6881");
@@ -196,6 +314,7 @@ napi_value AddMagnet(napi_env env, napi_callback_info info)
         const int id = g_next_id.fetch_add(1);
         g_handles[id] = h;
         g_magnet[id] = uri;
+        g_resume_saved[id] = false;
         napi_create_int32(env, id, &result);
         return result;
     } catch (const std::exception &e) {
@@ -205,26 +324,140 @@ napi_value AddMagnet(napi_env env, napi_callback_info info)
     }
 }
 
+// restoreTask(resumePath: string): number   (-1 失败)
+napi_value RestoreTask(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value args[1];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    std::string path = argc > 0 ? GetUtf8(env, args[0]) : std::string();
+
+    std::lock_guard<std::mutex> lock(g_mutex);
+    napi_value result = nullptr;
+    if (g_session == nullptr) {
+        napi_create_int32(env, -1, &result);
+        return result;
+    }
+    std::vector<char> buf;
+    if (!readFile(path, buf)) {
+        napi_create_int32(env, -1, &result);
+        return result;
+    }
+    try {
+        lt::error_code ec;
+        lt::add_torrent_params atp = lt::read_resume_data(
+            lt::span<char const>(buf.data(), static_cast<std::ptrdiff_t>(buf.size())), ec);
+        if (ec) {
+            LOGE("read_resume_data failed: %{public}s", ec.message().c_str());
+            napi_create_int32(env, -1, &result);
+            return result;
+        }
+        atp.save_path = g_save_dir;
+        atp.flags |= lt::torrent_flags::auto_managed;
+        lt::error_code ec2;
+        lt::torrent_handle h = g_session->add_torrent(std::move(atp), ec2);
+        if (ec2) {
+            LOGE("restore add_torrent failed: %{public}s", ec2.message().c_str());
+            napi_create_int32(env, -1, &result);
+            return result;
+        }
+        const int id = g_next_id.fetch_add(1);
+        g_handles[id] = h;
+        g_resume_saved[id] = true;
+        napi_create_int32(env, id, &result);
+        return result;
+    } catch (const std::exception &e) {
+        LOGE("RestoreTask exception: %{public}s", e.what());
+        napi_create_int32(env, -1, &result);
+        return result;
+    }
+}
+
+// setFilePriority(taskId: number, idxs: number[], prio: number): boolean
+// idxs 为空数组 → 全部文件 default_priority；否则仅 idxs 为 prio，其余 dont_download
+// prio: 0=dont_download, 1=default_priority, 2=top_priority
+napi_value SetFilePriority(napi_env env, napi_callback_info info)
+{
+    size_t argc = 3;
+    napi_value args[3];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t id = 0;
+    if (argc > 0) napi_get_value_int32(env, args[0], &id);
+    std::vector<int> idxs;
+    if (argc > 1) idxs = GetIntArray(env, args[1]);
+    int32_t prio = 1;
+    if (argc > 2) napi_get_value_int32(env, args[2], &prio);
+
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto it = g_handles.find(id);
+    if (it == g_handles.end()) return MakeBool(env, false);
+    try {
+        std::shared_ptr<const lt::torrent_info> ti = it->second.torrent_file();
+        if (!ti) return MakeBool(env, false);
+        const int n = ti->files().num_files();
+        if (n <= 0) return MakeBool(env, false);
+        lt::download_priority_t p = lt::default_priority;
+        if (prio <= 0) p = lt::dont_download;
+        else if (prio >= 2) p = lt::top_priority;
+        std::vector<lt::download_priority_t> pr(static_cast<size_t>(n), p);
+        if (!idxs.empty()) {
+            pr.assign(static_cast<size_t>(n), lt::dont_download);
+            for (int idx : idxs) {
+                if (idx >= 0 && idx < n) pr[static_cast<size_t>(idx)] = p;
+            }
+        }
+        it->second.prioritize_files(pr);
+        return MakeBool(env, true);
+    } catch (const std::exception &e) {
+        LOGE("SetFilePriority exception: %{public}s", e.what());
+        return MakeBool(env, false);
+    }
+}
+
+// saveState(taskId: number, resumePath: string, torrentPath: string): boolean
+napi_value SaveState(napi_env env, napi_callback_info info)
+{
+    size_t argc = 3;
+    napi_value args[3];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t id = 0;
+    if (argc > 0) napi_get_value_int32(env, args[0], &id);
+    std::string resumePath = argc > 1 ? GetUtf8(env, args[1]) : std::string();
+    std::string torrentPath = argc > 2 ? GetUtf8(env, args[2]) : std::string();
+
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto it = g_handles.find(id);
+    if (it == g_handles.end() || g_session == nullptr) return MakeBool(env, false);
+    g_resume_path[id] = resumePath;
+    g_torrent_path[id] = torrentPath;
+    g_resume_saved[id] = false;
+    try {
+        it->second.save_resume_data(
+            lt::torrent_handle::flush_disk_cache | lt::torrent_handle::save_info_dict);
+        return MakeBool(env, true);
+    } catch (const std::exception &e) {
+        LOGE("save_resume_data exception: %{public}s", e.what());
+        return MakeBool(env, false);
+    }
+}
+
 // poll(): string (JSON 数组)
 napi_value Poll(napi_env env, napi_callback_info)
 {
     std::string out = "[";
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_session != nullptr) {
-            // 及时取走 alert，避免队列积压（M1 不影响状态展示；M2 将据此维护 piece 位图）
-            std::vector<lt::alert *> alerts;
-            g_session->pop_alerts(&alerts);
-        }
+        processAlertsLocked();
         bool first = true;
         for (const auto &kv : g_handles) {
             try {
                 lt::torrent_status st = kv.second.status();
-                if (!first) {
-                    out += ",";
-                }
+                if (!first) out += ",";
                 first = false;
-                out += statusToJson(kv.first, st);
+                bool rs = false;
+                auto it = g_resume_saved.find(kv.first);
+                if (it != g_resume_saved.end()) rs = it->second;
+                out += statusToJson(kv.first, st, rs);
             } catch (const std::exception &e) {
                 LOGE("poll status exception: %{public}s", e.what());
             }
@@ -241,9 +474,7 @@ napi_value ListFiles(napi_env env, napi_callback_info info)
     napi_value args[1];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     int32_t id = 0;
-    if (argc > 0) {
-        napi_get_value_int32(env, args[0], &id);
-    }
+    if (argc > 0) napi_get_value_int32(env, args[0], &id);
     std::string out = "[]";
     std::lock_guard<std::mutex> lock(g_mutex);
     auto it = g_handles.find(id);
@@ -321,6 +552,9 @@ napi_value Remove(napi_env env, napi_callback_info info)
                                   del ? lt::session_handle::delete_files : lt::remove_flags_t{});
         g_handles.erase(it);
         g_magnet.erase(id);
+        g_resume_path.erase(id);
+        g_torrent_path.erase(id);
+        g_resume_saved.erase(id);
     }
     return nullptr;
 }
@@ -335,6 +569,9 @@ napi_value Shutdown(napi_env env, napi_callback_info)
     }
     g_handles.clear();
     g_magnet.clear();
+    g_resume_path.clear();
+    g_torrent_path.clear();
+    g_resume_saved.clear();
     return nullptr;
 }
 
@@ -349,15 +586,18 @@ EXTERN_C_START
 static napi_value InitModule(napi_env env, napi_value exports)
 {
     napi_property_descriptor desc[] = {
-        {"init",      nullptr, Init,      nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"addMagnet", nullptr, AddMagnet, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"poll",      nullptr, Poll,      nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"listFiles", nullptr, ListFiles, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"pause",     nullptr, Pause,     nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"resume",    nullptr, Resume,    nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"remove",    nullptr, Remove,    nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"shutdown",  nullptr, Shutdown,  nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"version",   nullptr, Version,   nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"init",            nullptr, Init,            nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"addMagnet",       nullptr, AddMagnet,       nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"restoreTask",     nullptr, RestoreTask,     nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setFilePriority", nullptr, SetFilePriority, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"saveState",       nullptr, SaveState,       nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"poll",            nullptr, Poll,            nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"listFiles",       nullptr, ListFiles,       nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"pause",           nullptr, Pause,           nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"resume",          nullptr, Resume,          nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remove",          nullptr, Remove,          nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"shutdown",        nullptr, Shutdown,        nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"version",         nullptr, Version,         nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

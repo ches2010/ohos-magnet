@@ -3,9 +3,9 @@
 [![Build unsigned HAP](https://github.com/ches2010/ohos-magnet/actions/workflows/build.yml/badge.svg)](https://github.com/ches2010/ohos-magnet/actions/workflows/build.yml)
 
 HarmonyOS 7.0+（Stage 模型 / ArkTS + ArkUI）上的**磁力链接在线解析与在线播放**客户端。
-当前处于 **M1：引擎打通**（libtorrent 交叉编译 + NAPI 桥接 + 元数据/文件列表）。
+**M1（引擎打通）已完成**（CI 跑通，`v0.1.0` 未签名 HAP 已发布）；当前处于 **M2：文件选择 / 持久化 / 重启恢复**（代码已入库，CI 自动编译；真机验收待做）。
 
-**CI 状态**：`Build unsigned HAP` 已跑通（run #8 / tag `v0.1.0` run #9）。Release `v0.1.0` 已发布 `ohos-magnet-0.1.0-unsigned.hap`（9.96 MB，未签名，带 `.sha256`）。
+**CI 状态**：`Build unsigned HAP` 已跑通（run #8 / tag `v0.1.0` run #9）。Release `v0.1.0` 已发布 `ohos-magnet-0.1.0-unsigned.hap`（9.96 MB，未签名，带 `.sha256`）；M2 代码入库后自动重新构建，含 `v0.2.0`。
 
 > 仅做客户端工具，不内置、不提供任何资源与索引。
 
@@ -20,6 +20,7 @@ HarmonyOS 7.0+（Stage 模型 / ArkTS + ArkUI）上的**磁力链接在线解析
 | `hvigor/hvigor-config.json5` | hvigor modelVersion（与 CLT 版本前三段对齐） |
 | `docs/技术方案_v0.1.md` | 总体技术方案 |
 | `docs/M1-执行与验收.md` | M1 步骤、验收标准、待验证项 |
+| `docs/M2-执行与验收.md` | M2 交付：setFilePriority / saveState / restoreTask / RDB / TaskManager |
 | `docs/CI.md` | CI / 发布 / 签名安装说明 |
 
 ## 构建产物（未签名 HAP）
@@ -40,7 +41,7 @@ HarmonyOS 7.0+（Stage 模型 / ArkTS + ArkUI）上的**磁力链接在线解析
 | push tag `v*` | 构建 + 创建 **GitHub Release**，附 HAP 与 sha256 |
 | 手动 | Actions → Build unsigned HAP → Run workflow |
 
-- 流程：安装 CLT（`ErBWs/setup-ohos`，带 SDK 缓存）→ 缓存 / 构建 libtorrent（OpenSSL + libtorrent → OHOS arm64，按脚本哈希缓存）→ `ohpm install --all` → `hvigorw assembleHap -p buildMode=release` → 收集未签名 HAP。
+- 流程：安装 CLT（workflow 内自带重试下载 + 缓存）→ 缓存 / 构建 libtorrent（OpenSSL + libtorrent → OHOS arm64，按脚本哈希缓存）→ `ohpm install --all` → `hvigorw assembleHap -p buildMode=release` → 收集未签名 HAP。
 
 发版：
 
@@ -60,8 +61,8 @@ hvigorw --no-daemon assembleHap --mode module -p product=default -p buildMode=re
 
 ## 路线图
 
-- M1 引擎打通（进行中）
-- M2 文件选择 / 持久化 / 重启恢复
+- M1 引擎打通（已完成：`v0.1.0`）
+- M2 文件选择 / 持久化 / 重启恢复（代码已入库：`docs/M2-执行与验收.md`）
 - M3 本地 Range 流服务 + AVPlayer 边下边播
 - M4 后台保活 / 诊断 / 字幕
 - M5 兼容性收口

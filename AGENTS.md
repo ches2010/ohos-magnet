@@ -1,7 +1,7 @@
 # AGENTS.md — ohos-magnet Agent 接入指引
 
 > 入口文档。任何 AI Agent / 新协作者接手本仓库时**先读这里**，再读 `docs/agent/接入指引.md`。
-> 状态快照：2026-12-17 · 当前里程碑：M1（**CI 自动编译已绿**，`v0.1.0` 未签名 HAP 已发布，待真机验收）
+> 状态快照：2026-12-17 · 当前里程碑：M2（代码已入库，CI 自动编译；M1 已发 `v0.1.0`）
 
 ## 0. 一句话
 
@@ -14,8 +14,8 @@ HarmonyOS 7.0+ 的磁力链接**在线解析 + 在线播放**客户端：
 
 | 里程碑 | 状态 | 说明 |
 |---|---|---|
-| M1 引擎打通 | 🟢 代码 + CI 已跑通，待真机验收 | run #8 绿灯；`v0.1.0` 已发布未签名 HAP（Release 附件）；下一步：真机签名安装 + 验收（`docs/M1-执行与验收.md`） |
-| M2 文件选择 / 持久化 | ⬜ 未开始 | |
+| M1 引擎打通 | 🟢 代码 + CI 已跑通，待真机验收 | `v0.1.0` 已发布未签名 HAP；真机验收见 `docs/M1-执行与验收.md` |
+| M2 文件选择 / 持久化 | 🟡 代码已入库，CI 自动编译 | `docs/M2-执行与验收.md`：setFilePriority / saveState / restoreTask / RDB / TaskManager；待真机验收 |
 | M3 边下边播 | ⬜ 未开始 | |
 | M4 体验补齐 | ⬜ 未开始 | 后台保活 / 诊断 / 字幕 |
 | M5 兼容性收口 | ⬜ 未开始 | |
@@ -39,6 +39,7 @@ build-profile.json5               ← signingConfigs 为空；targetSdkVersion 2
 oh-package.json5                  ← modelVersion 同上
 docs/技术方案_v0.1.md
 docs/M1-执行与验收.md
+docs/M2-执行与验收.md
 docs/CI.md
 docs/agent/接入指引.md
 scripts/build-libtorrent-ohos.sh  ← OpenSSL + libtorrent → prebuilt/
@@ -81,7 +82,7 @@ hdc shell hilog | grep -E "MagnetNapi|Magnet"
 ## 6. 下一步任务（按优先级）
 
 1. **M1-VERIFY**：看 CI run 是否绿色（CLT/ohos 版本、libtorrent 编译、hvigor 构建）；下载未签名 HAP，自行签名装真机，按 `docs/M1-执行与验收.md` 验收。
-2. **M2**：文件列表勾选（`setFilePriority`）、RDB 任务表、重启恢复（`.torrent` + `.fastresume`）。
+2. **M2-VERIFY**：真机验收文件选择 / 重启恢复 / 暂停保持（`docs/M2-执行与验收.md`）；之后再做 M3。
 3. **M3**：本地 Range HTTP + 顺序调度 + AVPlayer 起播 + seek。
 
 任务卡（输入 / 步骤 / 产出 / 验收 / 坑）见 `docs/agent/接入指引.md` §5。

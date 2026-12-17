@@ -13,6 +13,7 @@ export interface TaskStatus {
   peers: number;
   seeds: number;
   progress: number;
+  resumeSaved: boolean;
   error: string;
 }
 
@@ -24,6 +25,7 @@ export interface TorrentFile {
 
 export class TorrentService {
   private static inited: boolean = false;
+  private static saveDir: string = '';
 
   static init(saveDir: string): boolean {
     if (TorrentService.inited) {
@@ -31,13 +33,48 @@ export class TorrentService {
     }
     const ok: boolean = napi.init(saveDir) as boolean;
     TorrentService.inited = ok;
+    if (ok) {
+      TorrentService.saveDir = saveDir;
+    }
     return ok;
+  }
+
+  static getSaveDir(): string {
+    return TorrentService.saveDir;
+  }
+
+  static resumePathFor(infoHash: string): string {
+    return TorrentService.saveDir + '/resume/' + infoHash + '.fastresume';
+  }
+
+  static torrentPathFor(infoHash: string): string {
+    return TorrentService.saveDir + '/meta/' + infoHash + '.torrent';
   }
 
   static addMagnet(uri: string): number {
     const info: MagnetInfo = parseMagnet(uri);
     const id: number = napi.addMagnet(uri) as number;
     return id;
+  }
+
+  static restoreTask(resumePath: string): number {
+    return napi.restoreTask(resumePath) as number;
+  }
+
+  static setFilePriority(taskId: number, idxs: number[], prio: number): boolean {
+    try {
+      return napi.setFilePriority(taskId, idxs, prio) as boolean;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  static saveState(taskId: number, resumePath: string, torrentPath: string): boolean {
+    try {
+      return napi.saveState(taskId, resumePath, torrentPath) as boolean;
+    } catch (e) {
+      return false;
+    }
   }
 
   static poll(): TaskStatus[] {

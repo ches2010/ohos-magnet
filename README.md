@@ -5,7 +5,7 @@
 HarmonyOS 7.0+（Stage 模型 / ArkTS + ArkUI）上的**磁力链接在线解析与在线播放**客户端。
 **M1（引擎打通）已完成**（CI 跑通，`v0.1.0` 未签名 HAP 已发布）；当前处于 **M2：文件选择 / 持久化 / 重启恢复**（代码已入库，CI 自动编译；真机验收待做）。
 
-**CI 状态**：`Build unsigned HAP` 已跑通（run #8 / tag `v0.1.0` run #9）。Release `v0.1.0` 已发布 `ohos-magnet-0.1.0-unsigned.hap`（9.96 MB，未签名，带 `.sha256`）；M2 代码入库后自动重新构建，含 `v0.2.0`。
+**CI 状态**：`Build unsigned HAP` 已跑通；Release `v0.2.0` 已发布 `ohos-magnet-0.2.0-unsigned.hap`（9.98 MB，未签名，带 `.sha256`）。
 
 > 仅做客户端工具，不内置、不提供任何资源与索引。
 

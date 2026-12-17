@@ -50,6 +50,9 @@ std::map<int, std::string> g_magnet;
 std::map<int, std::string> g_resume_path;    // 最近一次 saveState 的目标路径
 std::map<int, std::string> g_torrent_path;   // 可选：.torrent 目标路径
 std::map<int, bool> g_resume_saved;          // 最近一次 saveState 是否已完成
+std::map<int, int> g_tracker_replies;        // tracker 成功回复计数
+std::map<int, int> g_tracker_errors;         // tracker 失败计数
+std::map<int, std::string> g_last_err;       // 最近一次 tracker 错误文本
 std::atomic<int> g_next_id{1};
 
 // ---------------- 基础工具 ----------------
@@ -182,7 +185,8 @@ const char *stateName(const lt::torrent_status &st)
     }
 }
 
-std::string statusToJson(int id, const lt::torrent_status &st, bool resumeSaved)
+std::string statusToJson(int id, const lt::torrent_status &st, bool resumeSaved,
+                         int trackerReplies, int trackerErrors, const std::string &lastErr)
 {
     std::ostringstream ss;
     ss << "{\"id\":" << id
@@ -197,9 +201,22 @@ std::string statusToJson(int id, const lt::torrent_status &st, bool resumeSaved)
        << ",\"seeds\":" << st.num_seeds
        << ",\"progress\":" << st.progress
        << ",\"resumeSaved\":" << (resumeSaved ? "true" : "false")
+       << ",\"announcingDht\":" << (st.announcing_to_dht ? "true" : "false")
+       << ",\"announcingTrackers\":" << (st.announcing_to_trackers ? "true" : "false")
+       << ",\"trackerReplies\":" << trackerReplies
+       << ",\"trackerErrors\":" << trackerErrors
+       << ",\"lastError\":\"" << jsonEscape(lastErr) << "\""
        << ",\"error\":\"" << jsonEscape(st.errc ? st.errc.message() : "") << "\""
        << "}";
     return ss.str();
+}
+
+int findIdByHandle(lt::torrent_handle const &h)
+{
+    for (const auto &kv : g_handles) {
+        if (kv.second == h) return kv.first;
+    }
+    return -1;
 }
 
 // ---------------- alert 处理（需持有 g_mutex） ----------------
@@ -236,6 +253,25 @@ void processAlertsLocked()
             }
         } else if (auto *sf = lt::alert_cast<lt::save_resume_data_failed_alert>(a)) {
             LOGE("save_resume_data failed: %{public}s", sf->error.message().c_str());
+        } else if (auto *tr = lt::alert_cast<lt::tracker_reply_alert>(a)) {
+            int id = findIdByHandle(tr->handle);
+            if (id >= 0) {
+                g_tracker_replies[id] += 1;
+                g_last_err[id].clear();
+            }
+        } else if (auto *te = lt::alert_cast<lt::tracker_error_alert>(a)) {
+            int id = findIdByHandle(te->handle);
+            if (id >= 0) {
+                g_tracker_errors[id] += 1;
+                std::string m = te->error.message();
+                char const *em = te->error_message();
+                if (em != nullptr && *em != '\0') {
+                    m += ": ";
+                    m += em;
+                }
+                g_last_err[id] = m;
+                LOGE("tracker error: %{public}s", m.c_str());
+            }
         }
     }
 }
@@ -260,6 +296,9 @@ napi_value Init(napi_env env, napi_callback_info info)
     g_resume_path.clear();
     g_torrent_path.clear();
     g_resume_saved.clear();
+    g_tracker_replies.clear();
+    g_tracker_errors.clear();
+    g_last_err.clear();
     g_next_id = 1;
     g_save_dir = saveDir;
 
@@ -271,8 +310,12 @@ napi_value Init(napi_env env, napi_callback_info info)
         lt::settings_pack pack;
         pack.set_int(lt::settings_pack::alert_mask,
                      lt::alert_category::status | lt::alert_category::error
-                         | lt::alert_category::storage);
+                         | lt::alert_category::storage | lt::alert_category::tracker);
         pack.set_bool(lt::settings_pack::enable_dht, true);
+        // libtorrent 2.x 默认 dht_bootstrap_nodes 只有 dht.libtorrent.org:25401（单点，移动网络常不可达）
+        pack.set_str(lt::settings_pack::dht_bootstrap_nodes,
+                     "dht.libtorrent.org:25401,router.bittorrent.com:6881,router.utorrent.com:6881,"
+                     "router.bitcomet.com:6881,dht.transmissionbt.com:6881,dht.aelitis.com:6881");
         pack.set_int(lt::settings_pack::active_downloads, 4);
         pack.set_str(lt::settings_pack::listen_interfaces, "0.0.0.0:6881");
         lt::session_params params(pack);
@@ -305,6 +348,23 @@ napi_value AddMagnet(napi_env env, napi_callback_info info)
         atp.save_path = g_save_dir;
         atp.flags |= lt::torrent_flags::auto_managed;
         atp.flags &= ~lt::torrent_flags::paused;   // libtorrent 2.x default_flags 含 paused，必须显式清除
+        // libtorrent 2.x 不内置任何 tracker；磁力未带 tr 时补一组公共 tracker（已存在不重复）
+        static const char *kDefaultTrackers[] = {
+            "udp://tracker.opentrackr.org:1337/announce",
+            "udp://open.stealth.si:80/announce",
+            "udp://tracker.torrent.eu.org:451/announce",
+            "udp://exodus.desync.com:6969/announce",
+            "udp://tracker.openbittorrent.com:6969/announce",
+            "http://tracker.opentrackr.org:1337/announce",
+            "https://tracker.torrent.eu.org:443/announce",
+        };
+        for (const char *t : kDefaultTrackers) {
+            bool exists = false;
+            for (const auto &u : atp.trackers) {
+                if (u == t) { exists = true; break; }
+            }
+            if (!exists) atp.trackers.push_back(t);
+        }
         lt::error_code ec;
         lt::torrent_handle h = g_session->add_torrent(std::move(atp), ec);
         if (ec) {
@@ -316,6 +376,9 @@ napi_value AddMagnet(napi_env env, napi_callback_info info)
         g_handles[id] = h;
         g_magnet[id] = uri;
         g_resume_saved[id] = false;
+        g_tracker_replies[id] = 0;
+        g_tracker_errors[id] = 0;
+        g_last_err[id].clear();
         napi_create_int32(env, id, &result);
         return result;
     } catch (const std::exception &e) {
@@ -459,7 +522,16 @@ napi_value Poll(napi_env env, napi_callback_info)
                 bool rs = false;
                 auto it = g_resume_saved.find(kv.first);
                 if (it != g_resume_saved.end()) rs = it->second;
-                out += statusToJson(kv.first, st, rs);
+                int trr = 0;
+                int tre = 0;
+                std::string le;
+                auto ir = g_tracker_replies.find(kv.first);
+                if (ir != g_tracker_replies.end()) trr = ir->second;
+                auto ie = g_tracker_errors.find(kv.first);
+                if (ie != g_tracker_errors.end()) tre = ie->second;
+                auto il = g_last_err.find(kv.first);
+                if (il != g_last_err.end()) le = il->second;
+                out += statusToJson(kv.first, st, rs, trr, tre, le);
             } catch (const std::exception &e) {
                 LOGE("poll status exception: %{public}s", e.what());
             }
@@ -557,6 +629,9 @@ napi_value Remove(napi_env env, napi_callback_info info)
         g_resume_path.erase(id);
         g_torrent_path.erase(id);
         g_resume_saved.erase(id);
+        g_tracker_replies.erase(id);
+        g_tracker_errors.erase(id);
+        g_last_err.erase(id);
     }
     return nullptr;
 }
@@ -574,6 +649,9 @@ napi_value Shutdown(napi_env env, napi_callback_info)
     g_resume_path.clear();
     g_torrent_path.clear();
     g_resume_saved.clear();
+    g_tracker_replies.clear();
+    g_tracker_errors.clear();
+    g_last_err.clear();
     return nullptr;
 }
 

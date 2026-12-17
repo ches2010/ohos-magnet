@@ -14,6 +14,11 @@ export interface UiTask {
   peers: number;
   hasMeta: boolean;
   resumeSaved: boolean;
+  announcingDht: boolean;
+  announcingTrackers: boolean;
+  trackerReplies: number;
+  trackerErrors: number;
+  lastError: string;
   selected: number[];  // 选中文件下标；空 = 全部
   selectedApplied: boolean;
 }
@@ -59,6 +64,11 @@ export class TaskManager {
       peers: t.peers,
       hasMeta: t.hasMeta,
       resumeSaved: t.resumeSaved,
+      announcingDht: t.announcingDht,
+      announcingTrackers: t.announcingTrackers,
+      trackerReplies: t.trackerReplies,
+      trackerErrors: t.trackerErrors,
+      lastError: t.lastError,
       selected: t.selected.slice(),
       selectedApplied: t.selectedApplied
     };
@@ -132,6 +142,11 @@ export class TaskManager {
         peers: 0,
         hasMeta: false,
         resumeSaved: true,
+        announcingDht: false,
+        announcingTrackers: false,
+        trackerReplies: 0,
+        trackerErrors: 0,
+        lastError: '',
         selected: selected,
         selectedApplied: false
       };
@@ -174,6 +189,11 @@ export class TaskManager {
       peers: 0,
       hasMeta: false,
       resumeSaved: false,
+      announcingDht: false,
+      announcingTrackers: false,
+      trackerReplies: 0,
+      trackerErrors: 0,
+      lastError: '',
       selected: [],
       selectedApplied: true
     };
@@ -203,6 +223,11 @@ export class TaskManager {
       t.peers = s.peers;
       t.hasMeta = s.hasMeta;
       t.resumeSaved = s.resumeSaved;
+      t.announcingDht = s.announcingDht;
+      t.announcingTrackers = s.announcingTrackers;
+      t.trackerReplies = s.trackerReplies;
+      t.trackerErrors = s.trackerErrors;
+      t.lastError = s.lastError;
       if (!t.selectedApplied && s.hasMeta && t.selected.length > 0) {
         TaskManager.applySelection(t.infoHash);
       }

@@ -81,6 +81,10 @@ struct Index {
             Column({ space: 4 }) {
               Text((t.name === '' ? ('任务 ' + t.id) : t.name) + (t.state === 'paused' ? '  [已暂停]' : '')).fontSize(14)
               Text(t.state + '  ' + t.doneBytes + '/' + t.totalBytes + '  peers=' + t.peers + '  meta=' + t.hasMeta + '  saved=' + t.resumeSaved).fontSize(11)
+              Text('dhtAnn=' + t.announcingDht + '  trkAnn=' + t.announcingTrackers + '  trkOk=' + t.trackerReplies + '  trkErr=' + t.trackerErrors).fontSize(10).fontColor(Color.Gray)
+              if (t.lastError !== '') {
+                Text('err: ' + t.lastError).fontSize(10).fontColor(Color.Red)
+              }
               Row({ space: 8 }) {
                 Button('查看文件').onClick(() => {
                   this.openFiles(t);

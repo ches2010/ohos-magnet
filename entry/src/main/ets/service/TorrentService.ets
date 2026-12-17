@@ -14,6 +14,11 @@ export interface TaskStatus {
   seeds: number;
   progress: number;
   resumeSaved: boolean;
+  announcingDht: boolean;
+  announcingTrackers: boolean;
+  trackerReplies: number;
+  trackerErrors: number;
+  lastError: string;
   error: string;
 }
 

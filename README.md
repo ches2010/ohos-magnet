@@ -5,8 +5,8 @@
 HarmonyOS 7.0+（Stage 模型 / ArkTS + ArkUI）上的**磁力链接在线解析与在线播放**客户端。
 **M1（引擎打通）已完成**（CI 跑通，`v0.1.0` 未签名 HAP 已发布）；当前处于 **M2：文件选择 / 持久化 / 重启恢复**（代码已入库，CI 自动编译；真机验收待做）。
 
-**CI 状态**：`Build unsigned HAP` 已跑通；最新 Release **`v0.2.1`** 已发布 `ohos-magnet-0.2.1-unsigned.hap`（未签名，带 `.sha256`）。
-> **注意**：`v0.1.0` / `v0.2.0` 有缺陷（任务默认 paused 导致取不到元数据、文件列表为空），请使用 `v0.2.1` 及之后版本；详见 `docs/验收记录.md`。
+**CI 状态**：`Build unsigned HAP` 已跑通；最新 Release **`v0.3.0`** 已发布 `ohos-magnet-0.3.0-unsigned.hap`（未签名，带 `.sha256`）。
+> **注意**：`v0.1.0` / `v0.2.0` 有缺陷（任务默认 paused 导致取不到元数据、文件列表为空），请使用 `v0.2.1` 及之后版本；`v0.3.0` 起支持**导出诊断日志**与**从 .torrent 文件添加任务**（元数据立即可用，文件列表无需等网络）；详见 `docs/验收记录.md`。
 
 > 仅做客户端工具，不内置、不提供任何资源与索引。
 
@@ -67,6 +67,17 @@ hvigorw --no-daemon assembleHap --mode module -p product=default -p buildMode=re
 - M3 本地 Range 流服务 + AVPlayer 边下边播
 - M4 后台保活 / 诊断 / 字幕
 - M5 兼容性收口
+
+## 界面按钮（v0.3.0）
+
+| 按钮 | 作用 |
+|---|---|
+| 添加磁力 | 解析 magnet，补默认 tracker 后交给 libtorrent（无元数据时每 15s 强制 reannounce + DHT announce） |
+| 添加种子文件 | 通过系统文件选择器选 `.torrent`，`load_torrent_buffer` 直接加载：**元数据立即可用、文件列表立刻可看** |
+| 保存全部 | 触发 fastresume（`filesDir/torrents/resume/*.fastresume`）+ `.torrent` + RDB |
+| 网络检测 | 出站 TCP / bind / DNS / `lp=` / `paused=` 自检 |
+| 导出日志 | 汇总诊断信息（session 状态、任务明细、tracker 列表、文件列表、最近告警、session_log、app_log）写入 `filesDir/torrents/logs/ohos-magnet-<ts>.log`，同时显示并复制到剪贴板 |
+| 查看文件 | 打开该任务的文件列表；元数据未就绪时显示明确提示，拿到元数据后自动刷新出来 |
 
 ## 第三方
 

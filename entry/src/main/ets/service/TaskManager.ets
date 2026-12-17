@@ -1,7 +1,12 @@
 import common from '@ohos.app.ability.common';
 import { TaskRow, TaskStore } from './TaskStore';
-import { TaskStatus, TorrentService } from './TorrentService';
+import { AddTorrentResult, TaskStatus, TorrentService } from './TorrentService';
 import { MagnetInfo, parseMagnet } from '../model/Magnet';
+
+export interface LogExport {
+  path: string;
+  text: string;
+}
 
 export interface UiTask {
   id: number;          // native task id；-1 = 未恢复成功
@@ -242,6 +247,48 @@ export class TaskManager {
       out.push(TaskManager.clone(TaskManager.tasks[i]));
     }
     return out;
+  }
+
+  // 从 .torrent 文件内容添加任务（元数据立即可用，文件列表无需等网络）；返回 infoHash，'' = 失败
+  static addTorrentFile(buf: ArrayBuffer): string {
+    const r: AddTorrentResult = TorrentService.addTorrentBuffer(buf);
+    if (!r.ok || r.id < 0 || r.infoHash === '') {
+      return '';
+    }
+    if (TaskManager.findTask(r.infoHash) !== null) {
+      return r.infoHash;
+    }
+    const t: UiTask = {
+      id: r.id,
+      infoHash: r.infoHash,
+      magnetUri: '',
+      name: r.name,
+      state: 'queued',
+      totalBytes: 0,
+      doneBytes: 0,
+      peers: 0,
+      hasMeta: true,
+      resumeSaved: false,
+      announcingDht: false,
+      announcingTrackers: false,
+      trackerReplies: 0,
+      trackerErrors: 0,
+      lastError: '',
+      trackers: 0,
+      selected: [],
+      selectedApplied: true
+    };
+    TaskManager.tasks.push(t);
+    TaskManager.persist(t);
+    return r.infoHash;
+  }
+
+  // 汇总诊断日志：写入 filesDir/torrents/logs/ohos-magnet-<ts>.log 并返回内容
+  static exportLog(): LogExport {
+    const path: string = TorrentService.getSaveDir() + '/logs/ohos-magnet-' + Date.now() + '.log';
+    const text: string = TorrentService.exportLog(path);
+    const r: LogExport = { path: path, text: text };
+    return r;
   }
 
   static toggleSelect(infoHash: string, idx: number): void {

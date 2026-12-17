@@ -29,6 +29,22 @@ export interface TorrentFile {
   size: number;
 }
 
+export interface FileListResult {
+  ok: boolean;
+  hasMeta: boolean;
+  count: number;
+  files: TorrentFile[];
+  error: string;
+}
+
+export interface AddTorrentResult {
+  ok: boolean;
+  id: number;
+  infoHash: string;
+  name: string;
+  error: string;
+}
+
 export class TorrentService {
   private static inited: boolean = false;
   private static saveDir: string = '';
@@ -109,12 +125,31 @@ export class TorrentService {
     }
   }
 
-  static listFiles(taskId: number): TorrentFile[] {
+  static listFiles(taskId: number): FileListResult {
     try {
       const raw: string = napi.listFiles(taskId) as string;
-      return JSON.parse(raw) as TorrentFile[];
+      return JSON.parse(raw) as FileListResult;
     } catch (e) {
-      return [];
+      const fail: FileListResult = { ok: false, hasMeta: false, count: 0, files: [], error: 'parse fail' };
+      return fail;
+    }
+  }
+
+  static exportLog(path: string): string {
+    try {
+      return napi.exportLog(path) as string;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  static addTorrentBuffer(buf: ArrayBuffer): AddTorrentResult {
+    try {
+      const raw: string = napi.addTorrentBuffer(buf) as string;
+      return JSON.parse(raw) as AddTorrentResult;
+    } catch (e) {
+      const fail: AddTorrentResult = { ok: false, id: -1, infoHash: '', name: '', error: 'parse fail' };
+      return fail;
     }
   }
 

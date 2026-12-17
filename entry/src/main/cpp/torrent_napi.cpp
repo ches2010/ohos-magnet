@@ -299,6 +299,10 @@ void processAlertsLocked()
     }
 }
 
+static bool tcpReachTest(const char *host, int port, int timeoutMs, std::string &errOut);
+static int bindTest(int type, const char *ip, int port, int *errOut);
+static int pickListenPort(std::string &diag);
+
 // init(saveDir: string): boolean   （内部创建 resume/ 与 meta/ 子目录）
 napi_value Init(napi_env env, napi_callback_info info)
 {

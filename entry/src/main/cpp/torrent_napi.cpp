@@ -331,7 +331,7 @@ napi_value Init(napi_env env, napi_callback_info info)
         pack.set_int(lt::settings_pack::alert_mask,
                      lt::alert_category::status | lt::alert_category::error
                          | lt::alert_category::storage | lt::alert_category::tracker
-                         | lt::alert_category::listen | lt::alert_category::dht);
+                         | lt::alert_category::connect | lt::alert_category::dht);
         pack.set_bool(lt::settings_pack::enable_dht, true);
         // libtorrent 2.x 默认 dht_bootstrap_nodes 只有 dht.libtorrent.org:25401（单点，移动网络常不可达）
         pack.set_str(lt::settings_pack::dht_bootstrap_nodes,

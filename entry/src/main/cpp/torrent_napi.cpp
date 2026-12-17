@@ -263,13 +263,14 @@ long long nowMs()
         duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
 }
 
-std::string hexOf(lt::sha1_hash const &h)
+template <std::ptrdiff_t N>
+std::string hexOf(lt::digest32<N> const &h)
 {
     static const char *digits = "0123456789abcdef";
     std::string out;
-    out.reserve(40);
+    out.reserve(static_cast<size_t>(h.size()) * 2);
     unsigned char const *p = reinterpret_cast<unsigned char const *>(h.data());
-    for (int i = 0; i < 20; ++i) {
+    for (std::ptrdiff_t i = 0; i < h.size(); ++i) {
         out += digits[(p[i] >> 4) & 0x0F];
         out += digits[p[i] & 0x0F];
     }

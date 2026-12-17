@@ -67,6 +67,7 @@ std::map<int, std::string> g_last_err;       // 最近一次 tracker 错误文�
 std::deque<std::string> g_recent_alerts;   // 最近若干条 alert 文本（诊断用）
 const size_t kMaxRecentAlerts = 12;
 std::atomic<int> g_next_id{1};
+int g_listen_port = 0;
 
 // ---------------- 基础工具 ----------------
 
@@ -243,7 +244,10 @@ void processAlertsLocked()
     g_session->pop_alerts(&alerts);
     for (lt::alert *a : alerts) {
         try {
-            g_recent_alerts.push_back(a->message());
+            std::string am;
+            if (a->what() != nullptr) { am = std::string(a->what()) + ": "; }
+            am += a->message();
+            g_recent_alerts.push_back(am);
             while (g_recent_alerts.size() > kMaxRecentAlerts) g_recent_alerts.pop_front();
         } catch (...) {}
         if (auto *sr = lt::alert_cast<lt::save_resume_data_alert>(a)) {
@@ -333,12 +337,25 @@ napi_value Init(napi_env env, napi_callback_info info)
                          | lt::alert_category::storage | lt::alert_category::tracker
                          | lt::alert_category::connect | lt::alert_category::dht);
         pack.set_bool(lt::settings_pack::enable_dht, true);
-        // libtorrent 2.x 默认 dht_bootstrap_nodes 只有 dht.libtorrent.org:25401（单点，移动网络常不可达）
+        // bootstrap：域名 + 公共 DHT router 的 IP 兜底（部分网络对 BT 域名解析失败）
         pack.set_str(lt::settings_pack::dht_bootstrap_nodes,
                      "dht.libtorrent.org:25401,router.bittorrent.com:6881,router.utorrent.com:6881,"
-                     "router.bitcomet.com:6881,dht.transmissionbt.com:6881,dht.aelitis.com:6881");
+                     "router.bitcomet.com:6881,dht.transmissionbt.com:6881,dht.aelitis.com:6881,"
+                     "67.215.246.10:6881,87.98.162.88:6881,82.221.103.244:6881,130.79.128.5:6881");
         pack.set_int(lt::settings_pack::active_downloads, 4);
-        pack.set_str(lt::settings_pack::listen_interfaces, "0.0.0.0:6881");
+        // 沙箱可能拒绝绑定：自适应端口；全失败则不开监听（仅出站）
+        std::string bindDiag;
+        int lp = pickListenPort(bindDiag);
+        g_listen_port = lp;
+        if (lp > 0) {
+            pack.set_str(lt::settings_pack::listen_interfaces, "0.0.0.0:" + std::to_string(lp));
+        } else {
+            pack.set_str(lt::settings_pack::listen_interfaces, "");
+        }
+        pack.set_bool(lt::settings_pack::enable_lsd, false);
+        pack.set_bool(lt::settings_pack::enable_upnp, false);
+        pack.set_bool(lt::settings_pack::enable_natpmp, false);
+        LOGI("listen port=%{public}d diag=%{public}s", lp, bindDiag.c_str());
         lt::session_params params(pack);
         g_session = new lt::session(std::move(params));
         LOGI("session created, saveDir=%{public}s", saveDir.c_str());
@@ -581,11 +598,8 @@ napi_value RecentAlerts(napi_env env, napi_callback_info)
 }
 
 // netCheck(): string  —— 一次简单的出站 TCP 连通性自检（DNS + connect 4s）
-napi_value NetCheck(napi_env env, napi_callback_info)
+static bool tcpReachTest(const char *host, int port, int timeoutMs, std::string &errOut)
 {
-    const char *host = "www.baidu.com";
-    int port = 443;
-    std::string err;
     struct addrinfo hints {};
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_family = AF_UNSPEC;
@@ -595,13 +609,14 @@ napi_value NetCheck(napi_env env, napi_callback_info)
     int rc = getaddrinfo(host, portStr, &hints, &res);
     if (rc != 0 || res == nullptr) {
         if (res != nullptr) freeaddrinfo(res);
-        return MakeString(env, std::string("dns_fail: ") + gai_strerror(rc));
+        errOut = std::string("dns: ") + gai_strerror(rc);
+        return false;
     }
     bool ok = false;
     bool timedOut = false;
     for (auto *ai = res; ai != nullptr && !ok; ai = ai->ai_next) {
         int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (fd < 0) { err = std::string("socket_err: ") + strerror(errno); continue; }
+        if (fd < 0) { errOut = std::string("socket_err: ") + strerror(errno); continue; }
         int fl = fcntl(fd, F_GETFL, 0);
         fcntl(fd, F_SETFL, fl | O_NONBLOCK);
         int c = connect(fd, ai->ai_addr, ai->ai_addrlen);
@@ -612,30 +627,122 @@ napi_value NetCheck(napi_env env, napi_callback_info)
             FD_ZERO(&wfds);
             FD_SET(fd, &wfds);
             struct timeval tv {};
-            tv.tv_sec = 4;
-            tv.tv_usec = 0;
+            tv.tv_sec = timeoutMs / 1000;
+            tv.tv_usec = (timeoutMs % 1000) * 1000;
             int sel = select(fd + 1, nullptr, &wfds, nullptr, &tv);
             if (sel > 0) {
                 int soerr = 0;
                 socklen_t elen = sizeof(soerr);
                 getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &elen);
                 if (soerr == 0) { ok = true; }
-                else { err = std::string("connect_err: ") + strerror(soerr); }
+                else { errOut = std::string("connect_err: ") + strerror(soerr); }
             } else if (sel == 0) {
                 timedOut = true;
-                err = "timeout";
+                errOut = "timeout";
             } else {
-                err = std::string("select_err: ") + strerror(errno);
+                errOut = std::string("select_err: ") + strerror(errno);
             }
         } else {
-            err = std::string("connect_err: ") + strerror(errno);
+            errOut = std::string("connect_err: ") + strerror(errno);
         }
         close(fd);
     }
     freeaddrinfo(res);
-    if (ok) return MakeString(env, "ok (tcp 443 reachable)");
-    if (timedOut) return MakeString(env, std::string("fail: ") + err);
-    return MakeString(env, std::string("fail: ") + (err.empty() ? "unknown" : err));
+    if (!ok) {
+        if (timedOut) errOut = "timeout";
+        else if (errOut.empty()) errOut = "unknown";
+    }
+    return ok;
+}
+
+// 尝试 bind（TCP 还会 listen）；成功返回分配的端口（>0），失败返回 -1 并写 errno
+static int bindTest(int type, const char *ip, int port, int *errOut)
+{
+    int fd = socket(AF_INET, type, 0);
+    if (fd < 0) { if (errOut) *errOut = errno; return -1; }
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in a {};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(static_cast<unsigned short>(port));
+    if (ip != nullptr) inet_pton(AF_INET, ip, &a.sin_addr);
+    if (bind(fd, reinterpret_cast<struct sockaddr *>(&a), sizeof(a)) != 0) {
+        if (errOut) *errOut = errno;
+        close(fd);
+        return -1;
+    }
+    if (type == SOCK_STREAM) {
+        if (listen(fd, 4) != 0) {
+            if (errOut) *errOut = errno;
+            close(fd);
+            return -1;
+        }
+    }
+    int assigned = port;
+    if (port == 0) {
+        socklen_t len = sizeof(a);
+        if (getsockname(fd, reinterpret_cast<struct sockaddr *>(&a), &len) == 0) {
+            assigned = static_cast<int>(ntohs(a.sin_port));
+        }
+    }
+    close(fd);
+    return assigned;
+}
+
+// 自适应选监听端口：6881 → 51413 → 16881 → 40000 → 49500 → 临时端口；全失败返回 -1
+static int pickListenPort(std::string &diag)
+{
+    static const int cands[] = {6881, 51413, 16881, 40000, 49500};
+    for (int c : cands) {
+        int e = 0;
+        int r = bindTest(SOCK_STREAM, "0.0.0.0", c, &e);
+        if (r > 0) { diag += std::to_string(c) + ":ok "; return r; }
+        diag += std::to_string(c) + ":e" + std::to_string(e) + " ";
+    }
+    int e = 0;
+    int r = bindTest(SOCK_STREAM, "0.0.0.0", 0, &e);
+    if (r > 0) { diag += "eph:ok "; return r; }
+    diag += std::string("eph:e") + std::to_string(e) + " ";
+    return -1;
+}
+
+napi_value NetCheck(napi_env env, napi_callback_info)
+{
+    std::string out;
+    std::string err;
+    bool ok = tcpReachTest("www.baidu.com", 443, 4000, err);
+    out = ok ? "ok(tcp443)" : ("fail(" + err + ")");
+
+    out += " | bind ";
+    struct BindCase { int type; const char *ip; int port; const char *name; };
+    BindCase cases[] = {
+        {SOCK_STREAM, "0.0.0.0", 6881, "t6881"},
+        {SOCK_STREAM, "0.0.0.0", 50000, "t50000"},
+        {SOCK_STREAM, "0.0.0.0", 0, "t0"},
+        {SOCK_STREAM, "127.0.0.1", 0, "lo0"},
+        {SOCK_DGRAM, "0.0.0.0", 0, "u0"},
+    };
+    for (const auto &bc : cases) {
+        int e = 0;
+        int r = bindTest(bc.type, bc.ip, bc.port, &e);
+        out += bc.name;
+        out += (r > 0) ? "=ok " : ("=e" + std::to_string(e) + " ");
+    }
+
+    out += "| dns ";
+    const char *hosts[] = {"tracker.opentrackr.org", "router.bittorrent.com"};
+    for (const char *h : hosts) {
+        struct addrinfo hints {};
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_family = AF_UNSPEC;
+        struct addrinfo *res = nullptr;
+        int rc = getaddrinfo(h, "80", &hints, &res);
+        out += h;
+        out += (rc == 0 && res != nullptr) ? "=ok " : "=no ";
+        if (res != nullptr) freeaddrinfo(res);
+    }
+    out += "| lp=" + std::to_string(g_listen_port);
+    return MakeString(env, out);
 }
 
 // listFiles(taskId: number): string (JSON 数组，元数据未就绪返回 "[]")
@@ -750,6 +857,7 @@ napi_value Shutdown(napi_env env, napi_callback_info)
     g_tracker_errors.clear();
     g_last_err.clear();
     g_recent_alerts.clear();
+    g_listen_port = 0;
     return nullptr;
 }
 

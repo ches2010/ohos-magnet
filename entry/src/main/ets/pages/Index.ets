@@ -80,7 +80,7 @@ struct Index {
           ListItem() {
             Column({ space: 4 }) {
               Text((t.name === '' ? ('任务 ' + t.id) : t.name) + (t.state === 'paused' ? '  [已暂停]' : '')).fontSize(14)
-              Text(t.state + '  ' + t.doneBytes + '/' + t.totalBytes + '  peers=' + t.peers + '  meta=' + t.hasMeta + '  saved=' + t.resumeSaved).fontSize(11)
+              Text(t.state + '  ' + t.doneBytes + '/' + t.totalBytes + '  peers=' + t.peers + '  dht=' + t.dhtNodes + '  meta=' + t.hasMeta + '  saved=' + t.resumeSaved).fontSize(11)
               Row({ space: 8 }) {
                 Button('查看文件').onClick(() => {
                   this.openFiles(t);

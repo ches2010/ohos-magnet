@@ -14,6 +14,7 @@ export interface TaskStatus {
   seeds: number;
   progress: number;
   resumeSaved: boolean;
+  dhtNodes: number;
   error: string;
 }
 

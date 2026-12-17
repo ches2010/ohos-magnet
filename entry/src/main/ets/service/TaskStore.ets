@@ -27,7 +27,7 @@ export class TaskStore {
   async init(context: common.UIAbilityContext): Promise<boolean> {
     try {
       const cfg: relationalStore.StoreConfig = {
-        name: 'ohos_magnet.db',
+        name: 'ohos_magnet_v2.db',
         securityLevel: relationalStore.SecurityLevel.S1
       };
       this.store = await relationalStore.getRdbStore(context, cfg);

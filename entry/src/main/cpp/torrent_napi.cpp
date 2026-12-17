@@ -182,7 +182,7 @@ const char *stateName(const lt::torrent_status &st)
     }
 }
 
-std::string statusToJson(int id, const lt::torrent_status &st, bool resumeSaved)
+std::string statusToJson(int id, const lt::torrent_status &st, bool resumeSaved, int dhtNodes)
 {
     std::ostringstream ss;
     ss << "{\"id\":" << id
@@ -197,6 +197,7 @@ std::string statusToJson(int id, const lt::torrent_status &st, bool resumeSaved)
        << ",\"seeds\":" << st.num_seeds
        << ",\"progress\":" << st.progress
        << ",\"resumeSaved\":" << (resumeSaved ? "true" : "false")
+       << ",\"dhtNodes\":" << dhtNodes
        << ",\"error\":\"" << jsonEscape(st.errc ? st.errc.message() : "") << "\""
        << "}";
     return ss.str();
@@ -304,6 +305,7 @@ napi_value AddMagnet(napi_env env, napi_callback_info info)
         lt::add_torrent_params atp = lt::parse_magnet_uri(uri);
         atp.save_path = g_save_dir;
         atp.flags |= lt::torrent_flags::auto_managed;
+        atp.flags &= ~lt::torrent_flags::paused;   // libtorrent 2.x default_flags 含 paused，必须显式清除
         lt::error_code ec;
         lt::torrent_handle h = g_session->add_torrent(std::move(atp), ec);
         if (ec) {
@@ -354,6 +356,7 @@ napi_value RestoreTask(napi_env env, napi_callback_info info)
         }
         atp.save_path = g_save_dir;
         atp.flags |= lt::torrent_flags::auto_managed;
+        atp.flags &= ~lt::torrent_flags::paused;   // libtorrent 2.x default_flags 含 paused，必须显式清除
         lt::error_code ec2;
         lt::torrent_handle h = g_session->add_torrent(std::move(atp), ec2);
         if (ec2) {
@@ -448,6 +451,13 @@ napi_value Poll(napi_env env, napi_callback_info)
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         processAlertsLocked();
+        int dhtNodes = 0;
+        if (g_session != nullptr) {
+            try {
+                lt::session_status ss = g_session->status();
+                dhtNodes = ss.dht_nodes;
+            } catch (...) {}
+        }
         bool first = true;
         for (const auto &kv : g_handles) {
             try {
@@ -457,7 +467,7 @@ napi_value Poll(napi_env env, napi_callback_info)
                 bool rs = false;
                 auto it = g_resume_saved.find(kv.first);
                 if (it != g_resume_saved.end()) rs = it->second;
-                out += statusToJson(kv.first, st, rs);
+                out += statusToJson(kv.first, st, rs, dhtNodes);
             } catch (const std::exception &e) {
                 LOGE("poll status exception: %{public}s", e.what());
             }

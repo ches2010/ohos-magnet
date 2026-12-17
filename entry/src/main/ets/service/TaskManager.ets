@@ -19,6 +19,7 @@ export interface UiTask {
   trackerReplies: number;
   trackerErrors: number;
   lastError: string;
+  trackers: number;
   selected: number[];  // 选中文件下标；空 = 全部
   selectedApplied: boolean;
 }
@@ -69,6 +70,7 @@ export class TaskManager {
       trackerReplies: t.trackerReplies,
       trackerErrors: t.trackerErrors,
       lastError: t.lastError,
+      trackers: t.trackers,
       selected: t.selected.slice(),
       selectedApplied: t.selectedApplied
     };
@@ -147,6 +149,7 @@ export class TaskManager {
         trackerReplies: 0,
         trackerErrors: 0,
         lastError: '',
+        trackers: 0,
         selected: selected,
         selectedApplied: false
       };
@@ -194,6 +197,7 @@ export class TaskManager {
       trackerReplies: 0,
       trackerErrors: 0,
       lastError: '',
+      trackers: 0,
       selected: [],
       selectedApplied: true
     };
@@ -228,6 +232,7 @@ export class TaskManager {
       t.trackerReplies = s.trackerReplies;
       t.trackerErrors = s.trackerErrors;
       t.lastError = s.lastError;
+      t.trackers = s.trackers;
       if (!t.selectedApplied && s.hasMeta && t.selected.length > 0) {
         TaskManager.applySelection(t.infoHash);
       }

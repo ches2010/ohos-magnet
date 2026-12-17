@@ -10,6 +10,7 @@ struct Index {
   @State files: TorrentFile[] = [];
   @State message: string = '';
   @State fileHash: string = '';
+  @State alerts: string[] = [];
   private timerId: number = -1;
 
   aboutToAppear(): void {
@@ -20,6 +21,7 @@ struct Index {
     });
     this.timerId = setInterval(() => {
       this.tasks = TaskManager.refresh();
+      this.alerts = TorrentService.recentAlerts();
     }, 500);
   }
 
@@ -73,6 +75,9 @@ struct Index {
           TaskManager.saveAll();
           this.message = '已触发保存（progress 写入 resume/*.fastresume）';
         })
+        Button('网络检测').onClick(() => {
+          this.message = 'net: ' + TorrentService.netCheck();
+        })
       }
 
       List({ space: 8 }) {
@@ -81,7 +86,7 @@ struct Index {
             Column({ space: 4 }) {
               Text((t.name === '' ? ('任务 ' + t.id) : t.name) + (t.state === 'paused' ? '  [已暂停]' : '')).fontSize(14)
               Text(t.state + '  ' + t.doneBytes + '/' + t.totalBytes + '  peers=' + t.peers + '  meta=' + t.hasMeta + '  saved=' + t.resumeSaved).fontSize(11)
-              Text('dhtAnn=' + t.announcingDht + '  trkAnn=' + t.announcingTrackers + '  trkOk=' + t.trackerReplies + '  trkErr=' + t.trackerErrors).fontSize(10).fontColor(Color.Gray)
+              Text('trk=' + t.trackers + '  dhtAnn=' + t.announcingDht + '  trkAnn=' + t.announcingTrackers + '  trkOk=' + t.trackerReplies + '  trkErr=' + t.trackerErrors).fontSize(10).fontColor(Color.Gray)
               if (t.lastError !== '') {
                 Text('err: ' + t.lastError).fontSize(10).fontColor(Color.Red)
               }
@@ -127,6 +132,17 @@ struct Index {
             }
           }, (f: TorrentFile) => f.index.toString())
         }.layoutWeight(1).width('100%')
+      }
+
+      if (this.alerts.length > 0) {
+        Text('最近告警（旧→新，最近 ' + this.alerts.length + ' 条）').fontSize(12).fontWeight(FontWeight.Bold)
+        List({ space: 2 }) {
+          ForEach(this.alerts, (a: string) => {
+            ListItem() {
+              Text(a).fontSize(10).fontColor(Color.Gray)
+            }
+          })
+        }.height(120).width('100%')
       }
     }
     .padding(16)

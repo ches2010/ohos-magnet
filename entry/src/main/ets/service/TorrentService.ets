@@ -19,6 +19,7 @@ export interface TaskStatus {
   trackerReplies: number;
   trackerErrors: number;
   lastError: string;
+  trackers: number;
   error: string;
 }
 
@@ -88,6 +89,23 @@ export class TorrentService {
       return JSON.parse(raw) as TaskStatus[];
     } catch (e) {
       return [];
+    }
+  }
+
+  static recentAlerts(): string[] {
+    try {
+      const raw: string = napi.recentAlerts() as string;
+      return JSON.parse(raw) as string[];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  static netCheck(): string {
+    try {
+      return napi.netCheck() as string;
+    } catch (e) {
+      return 'fail: exception';
     }
   }
 

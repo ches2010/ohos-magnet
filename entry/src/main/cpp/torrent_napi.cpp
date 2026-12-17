@@ -15,6 +15,17 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#include <deque>
+
 #include <napi/native_api.h>
 #include <hilog/log.h>
 
@@ -53,6 +64,8 @@ std::map<int, bool> g_resume_saved;          // 最近一次 saveState 是否已
 std::map<int, int> g_tracker_replies;        // tracker 成功回复计数
 std::map<int, int> g_tracker_errors;         // tracker 失败计数
 std::map<int, std::string> g_last_err;       // 最近一次 tracker 错误文本
+std::deque<std::string> g_recent_alerts;   // 最近若干条 alert 文本（诊断用）
+const size_t kMaxRecentAlerts = 12;
 std::atomic<int> g_next_id{1};
 
 // ---------------- 基础工具 ----------------
@@ -186,7 +199,8 @@ const char *stateName(const lt::torrent_status &st)
 }
 
 std::string statusToJson(int id, const lt::torrent_status &st, bool resumeSaved,
-                         int trackerReplies, int trackerErrors, const std::string &lastErr)
+                         int trackerReplies, int trackerErrors, const std::string &lastErr,
+                         int trackerCount)
 {
     std::ostringstream ss;
     ss << "{\"id\":" << id
@@ -206,6 +220,7 @@ std::string statusToJson(int id, const lt::torrent_status &st, bool resumeSaved,
        << ",\"trackerReplies\":" << trackerReplies
        << ",\"trackerErrors\":" << trackerErrors
        << ",\"lastError\":\"" << jsonEscape(lastErr) << "\""
+       << ",\"trackers\":" << trackerCount
        << ",\"error\":\"" << jsonEscape(st.errc ? st.errc.message() : "") << "\""
        << "}";
     return ss.str();
@@ -227,6 +242,10 @@ void processAlertsLocked()
     std::vector<lt::alert *> alerts;
     g_session->pop_alerts(&alerts);
     for (lt::alert *a : alerts) {
+        try {
+            g_recent_alerts.push_back(a->message());
+            while (g_recent_alerts.size() > kMaxRecentAlerts) g_recent_alerts.pop_front();
+        } catch (...) {}
         if (auto *sr = lt::alert_cast<lt::save_resume_data_alert>(a)) {
             int id = -1;
             for (const auto &kv : g_handles) {
@@ -299,6 +318,7 @@ napi_value Init(napi_env env, napi_callback_info info)
     g_tracker_replies.clear();
     g_tracker_errors.clear();
     g_last_err.clear();
+    g_recent_alerts.clear();
     g_next_id = 1;
     g_save_dir = saveDir;
 
@@ -310,7 +330,8 @@ napi_value Init(napi_env env, napi_callback_info info)
         lt::settings_pack pack;
         pack.set_int(lt::settings_pack::alert_mask,
                      lt::alert_category::status | lt::alert_category::error
-                         | lt::alert_category::storage | lt::alert_category::tracker);
+                         | lt::alert_category::storage | lt::alert_category::tracker
+                         | lt::alert_category::listen | lt::alert_category::dht);
         pack.set_bool(lt::settings_pack::enable_dht, true);
         // libtorrent 2.x 默认 dht_bootstrap_nodes 只有 dht.libtorrent.org:25401（单点，移动网络常不可达）
         pack.set_str(lt::settings_pack::dht_bootstrap_nodes,
@@ -531,7 +552,9 @@ napi_value Poll(napi_env env, napi_callback_info)
                 if (ie != g_tracker_errors.end()) tre = ie->second;
                 auto il = g_last_err.find(kv.first);
                 if (il != g_last_err.end()) le = il->second;
-                out += statusToJson(kv.first, st, rs, trr, tre, le);
+                int trk = 0;
+                try { trk = static_cast<int>(kv.second.trackers().size()); } catch (...) {}
+                out += statusToJson(kv.first, st, rs, trr, tre, le, trk);
             } catch (const std::exception &e) {
                 LOGE("poll status exception: %{public}s", e.what());
             }
@@ -539,6 +562,80 @@ napi_value Poll(napi_env env, napi_callback_info)
     }
     out += "]";
     return MakeString(env, out);
+}
+
+// recentAlerts(): string  (JSON 数组：最近的 alert 文本，旧→新)
+napi_value RecentAlerts(napi_env env, napi_callback_info)
+{
+    std::string out = "[";
+    std::lock_guard<std::mutex> lock(g_mutex);
+    processAlertsLocked();
+    bool first = true;
+    for (const auto &m : g_recent_alerts) {
+        if (!first) out += ",";
+        first = false;
+        out += "\"" + jsonEscape(m) + "\"";
+    }
+    out += "]";
+    return MakeString(env, out);
+}
+
+// netCheck(): string  —— 一次简单的出站 TCP 连通性自检（DNS + connect 4s）
+napi_value NetCheck(napi_env env, napi_callback_info)
+{
+    const char *host = "www.baidu.com";
+    int port = 443;
+    std::string err;
+    struct addrinfo hints {};
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_family = AF_UNSPEC;
+    struct addrinfo *res = nullptr;
+    char portStr[16];
+    std::snprintf(portStr, sizeof(portStr), "%d", port);
+    int rc = getaddrinfo(host, portStr, &hints, &res);
+    if (rc != 0 || res == nullptr) {
+        if (res != nullptr) freeaddrinfo(res);
+        return MakeString(env, std::string("dns_fail: ") + gai_strerror(rc));
+    }
+    bool ok = false;
+    bool timedOut = false;
+    for (auto *ai = res; ai != nullptr && !ok; ai = ai->ai_next) {
+        int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) { err = std::string("socket_err: ") + strerror(errno); continue; }
+        int fl = fcntl(fd, F_GETFL, 0);
+        fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+        int c = connect(fd, ai->ai_addr, ai->ai_addrlen);
+        if (c == 0) {
+            ok = true;
+        } else if (errno == EINPROGRESS) {
+            fd_set wfds;
+            FD_ZERO(&wfds);
+            FD_SET(fd, &wfds);
+            struct timeval tv {};
+            tv.tv_sec = 4;
+            tv.tv_usec = 0;
+            int sel = select(fd + 1, nullptr, &wfds, nullptr, &tv);
+            if (sel > 0) {
+                int soerr = 0;
+                socklen_t elen = sizeof(soerr);
+                getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &elen);
+                if (soerr == 0) { ok = true; }
+                else { err = std::string("connect_err: ") + strerror(soerr); }
+            } else if (sel == 0) {
+                timedOut = true;
+                err = "timeout";
+            } else {
+                err = std::string("select_err: ") + strerror(errno);
+            }
+        } else {
+            err = std::string("connect_err: ") + strerror(errno);
+        }
+        close(fd);
+    }
+    freeaddrinfo(res);
+    if (ok) return MakeString(env, "ok (tcp 443 reachable)");
+    if (timedOut) return MakeString(env, std::string("fail: ") + err);
+    return MakeString(env, std::string("fail: ") + (err.empty() ? "unknown" : err));
 }
 
 // listFiles(taskId: number): string (JSON 数组，元数据未就绪返回 "[]")
@@ -652,6 +749,7 @@ napi_value Shutdown(napi_env env, napi_callback_info)
     g_tracker_replies.clear();
     g_tracker_errors.clear();
     g_last_err.clear();
+    g_recent_alerts.clear();
     return nullptr;
 }
 
@@ -678,6 +776,8 @@ static napi_value InitModule(napi_env env, napi_value exports)
         {"remove",          nullptr, Remove,          nullptr, nullptr, nullptr, napi_default, nullptr},
         {"shutdown",        nullptr, Shutdown,        nullptr, nullptr, nullptr, napi_default, nullptr},
         {"version",         nullptr, Version,         nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"recentAlerts",    nullptr, RecentAlerts,    nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"netCheck",        nullptr, NetCheck,        nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

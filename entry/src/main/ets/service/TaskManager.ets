@@ -14,7 +14,6 @@ export interface UiTask {
   peers: number;
   hasMeta: boolean;
   resumeSaved: boolean;
-  dhtNodes: number;
   selected: number[];  // 选中文件下标；空 = 全部
   selectedApplied: boolean;
 }
@@ -60,7 +59,6 @@ export class TaskManager {
       peers: t.peers,
       hasMeta: t.hasMeta,
       resumeSaved: t.resumeSaved,
-      dhtNodes: t.dhtNodes,
       selected: t.selected.slice(),
       selectedApplied: t.selectedApplied
     };
@@ -134,7 +132,6 @@ export class TaskManager {
         peers: 0,
         hasMeta: false,
         resumeSaved: true,
-        dhtNodes: 0,
         selected: selected,
         selectedApplied: false
       };
@@ -177,7 +174,6 @@ export class TaskManager {
       peers: 0,
       hasMeta: false,
       resumeSaved: false,
-      dhtNodes: 0,
       selected: [],
       selectedApplied: true
     };
@@ -207,7 +203,6 @@ export class TaskManager {
       t.peers = s.peers;
       t.hasMeta = s.hasMeta;
       t.resumeSaved = s.resumeSaved;
-      t.dhtNodes = s.dhtNodes;
       if (!t.selectedApplied && s.hasMeta && t.selected.length > 0) {
         TaskManager.applySelection(t.infoHash);
       }

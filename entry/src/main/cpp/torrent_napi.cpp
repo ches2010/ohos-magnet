@@ -182,7 +182,7 @@ const char *stateName(const lt::torrent_status &st)
     }
 }
 
-std::string statusToJson(int id, const lt::torrent_status &st, bool resumeSaved, int dhtNodes)
+std::string statusToJson(int id, const lt::torrent_status &st, bool resumeSaved)
 {
     std::ostringstream ss;
     ss << "{\"id\":" << id
@@ -197,7 +197,6 @@ std::string statusToJson(int id, const lt::torrent_status &st, bool resumeSaved,
        << ",\"seeds\":" << st.num_seeds
        << ",\"progress\":" << st.progress
        << ",\"resumeSaved\":" << (resumeSaved ? "true" : "false")
-       << ",\"dhtNodes\":" << dhtNodes
        << ",\"error\":\"" << jsonEscape(st.errc ? st.errc.message() : "") << "\""
        << "}";
     return ss.str();
@@ -451,13 +450,6 @@ napi_value Poll(napi_env env, napi_callback_info)
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         processAlertsLocked();
-        int dhtNodes = 0;
-        if (g_session != nullptr) {
-            try {
-                lt::session_status ss = g_session->status();
-                dhtNodes = ss.dht_nodes;
-            } catch (...) {}
-        }
         bool first = true;
         for (const auto &kv : g_handles) {
             try {
@@ -467,7 +459,7 @@ napi_value Poll(napi_env env, napi_callback_info)
                 bool rs = false;
                 auto it = g_resume_saved.find(kv.first);
                 if (it != g_resume_saved.end()) rs = it->second;
-                out += statusToJson(kv.first, st, rs, dhtNodes);
+                out += statusToJson(kv.first, st, rs);
             } catch (const std::exception &e) {
                 LOGE("poll status exception: %{public}s", e.what());
             }

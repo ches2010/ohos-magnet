@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.ches2010.ohosmagnet",
     "vendor": "ches2010",
-    "versionCode": 2000004,
-    "versionName": "0.2.4",
+    "versionCode": 2000005,
+    "versionName": "0.2.5",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

@@ -68,6 +68,7 @@ std::deque<std::string> g_recent_alerts;   // 最近若干条 alert 文本（诊
 const size_t kMaxRecentAlerts = 12;
 std::atomic<int> g_next_id{1};
 int g_listen_port = 0;
+bool g_need_session_resume = false;
 
 // ---------------- 基础工具 ----------------
 
@@ -295,6 +296,11 @@ void processAlertsLocked()
                 g_last_err[id] = m;
                 LOGE("tracker error: %{public}s", m.c_str());
             }
+        } else if (auto *se = lt::alert_cast<lt::session_error_alert>(a)) {
+            LOGE("session_error: %{public}s", se->message().c_str());
+            // libtorrent 在 wrap() 捕获异常后会 pause() 整个 session（所有 torrent 停摆）
+            // 这里标记，Poll 里立刻 resume() 恢复
+            g_need_session_resume = true;
         }
     }
 }
@@ -555,6 +561,15 @@ napi_value Poll(napi_env env, napi_callback_info)
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         processAlertsLocked();
+        if (g_need_session_resume) {
+            g_need_session_resume = false;
+            if (g_session != nullptr) {
+                try {
+                    g_session->resume();
+                    LOGI("session resumed after session_error");
+                } catch (...) {}
+            }
+        }
         bool first = true;
         for (const auto &kv : g_handles) {
             try {
@@ -746,6 +761,9 @@ napi_value NetCheck(napi_env env, napi_callback_info)
         if (res != nullptr) freeaddrinfo(res);
     }
     out += "| lp=" + std::to_string(g_listen_port);
+    if (g_session != nullptr) {
+        out += " paused=" + std::to_string(g_session->is_paused() ? 1 : 0);
+    }
     return MakeString(env, out);
 }
 

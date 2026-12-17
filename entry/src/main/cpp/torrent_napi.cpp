@@ -1,4 +1,4 @@
-// ohos-magnet · M2
+// ohos-magnet · M2 (v0.3.1)
 // libtorrent <-> ArkTS NAPI 桥接
 // M1: init / addMagnet / poll / listFiles / pause / resume / remove / shutdown / version
 // M2: setFilePriority / saveState(fastresume + .torrent) / restoreTask / resumeSaved 状态
@@ -142,6 +142,9 @@ std::map<int, std::string> g_infohash;       // 任务 infoHash（十六进制�
 std::map<int, long long> g_last_boost;       // 上次强制 reannounce 的时间戳（ms）
 std::deque<std::string> g_session_logs;      // libtorrent session_log 尾部
 const size_t kMaxSessionLogs = 300;
+std::string g_local_ip;                      // 探测到的本机 IPv4（UDP connect + getsockname）
+std::string g_listen_ifaces;                 // 传给 libtorrent 的 listen_interfaces
+bool g_heal_tried = false;                   // 是否已尝试过“未监听时强制重开”
 
 // ---------------- 基础工具 ----------------
 
@@ -449,6 +452,9 @@ napi_value Init(napi_env env, napi_callback_info info)
     g_last_boost.clear();
     g_session_logs.clear();
     g_bind_diag.clear();
+    g_local_ip.clear();
+    g_listen_ifaces.clear();
+    g_heal_tried = false;
     g_next_id = 1;
     g_save_dir = saveDir;
 
@@ -483,20 +489,34 @@ napi_value Init(napi_env env, napi_callback_info info)
                      "router.bitcomet.com:6881,dht.transmissionbt.com:6881,dht.aelitis.com:6881,"
                      "67.215.246.10:6881,87.98.162.88:6881,82.221.103.244:6881,130.79.128.5:6881");
         pack.set_int(lt::settings_pack::active_downloads, 4);
+        // OHOS 沙箱：netlink 套接字 bind 返回 EACCES。libtorrent 的 ip_change_notifier 在
+        // Linux/OHOS 走 netlink 分支，构造函数里 basic_raw_socket(ios, endpoint) 会 throw，
+        // 异常从 session_impl::init() 的 run_all_updates() 冒出去 → wrap() 发 session_error_alert
+        // 并 pause() 整个 session，且 init() 后半段的 reopen_listen_sockets() 不会执行 →
+        // 会话没有任何监听 socket（UDP/TCP 都不通，DHT 无 socket，tracker 不 announce）。
+        // 关掉 ip_notifier 即可避免这次 netlink bind。
+        pack.set_bool(lt::settings_pack::enable_ip_notifier, false);
         // 沙箱可能拒绝绑定：自适应端口；全失败则不开监听（仅出站）
         std::string bindDiag;
         int lp = pickListenPort(bindDiag);
         g_listen_port = lp;
         g_bind_diag = bindDiag;
+        g_local_ip = detectLocalIPv4();
+        std::string ifaces;
         if (lp > 0) {
-            pack.set_str(lt::settings_pack::listen_interfaces, "0.0.0.0:" + std::to_string(lp));
-        } else {
-            pack.set_str(lt::settings_pack::listen_interfaces, "");
+            // 0.0.0.0 需要枚举网卡展开；沙箱里 netlink 枚举可能失败 → 再显式加一个本机 IP
+            ifaces = "0.0.0.0:" + std::to_string(lp);
+            if (!g_local_ip.empty()) {
+                ifaces += "," + g_local_ip + ":" + std::to_string(lp);
+            }
         }
+        g_listen_ifaces = ifaces;
+        pack.set_str(lt::settings_pack::listen_interfaces, ifaces);
         pack.set_bool(lt::settings_pack::enable_lsd, false);
         pack.set_bool(lt::settings_pack::enable_upnp, false);
         pack.set_bool(lt::settings_pack::enable_natpmp, false);
-        LOGI("listen port=%{public}d diag=%{public}s", lp, bindDiag.c_str());
+        LOGI("listen port=%{public}d diag=%{public}s ip=%{public}s ifaces=%{public}s", lp,
+             bindDiag.c_str(), g_local_ip.c_str(), ifaces.c_str());
         lt::session_params params(pack);
         g_session = new lt::session(std::move(params));
         LOGI("session created, saveDir=%{public}s", saveDir.c_str());
@@ -709,7 +729,19 @@ napi_value Poll(napi_env env, napi_callback_info)
             if (g_session != nullptr) {
                 try {
                     g_session->resume();
-                    LOGI("session resumed after session_error");
+                    bool listening = false;
+                    try { listening = g_session->is_listening(); } catch (...) {}
+                    LOGI("session resumed after session_error (listening=%{public}d)",
+                         listening ? 1 : 0);
+                    if (!listening && !g_heal_tried) {
+                        g_heal_tried = true;
+                        // init() 被异常中断过 → reopen_listen_sockets() 没跑；改一个会触发
+                        // apply_settings_pack_impl→reopen_listen_sockets 的无害开关
+                        lt::settings_pack hp;
+                        hp.set_bool(lt::settings_pack::proxy_peer_connections, true);
+                        g_session->apply_settings(hp);
+                        LOGI("not listening -> forced reopen_listen_sockets");
+                    }
                 } catch (...) {}
             }
         }
@@ -865,6 +897,37 @@ static int bindTest(int type, const char *ip, int port, int *errOut)
     return assigned;
 }
 
+// 本机 IPv4 探测：UDP connect（不发包）+ getsockname，不依赖 netlink/getifaddrs
+std::string detectLocalIPv4()
+{
+    const char *targets[] = {"8.8.8.8", "223.5.5.5", "114.114.114.114"};
+    for (const char *t : targets) {
+        int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) continue;
+        struct sockaddr_in dst {};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(53);
+        if (inet_pton(AF_INET, t, &dst.sin_addr) != 1) { ::close(fd); continue; }
+        if (::connect(fd, reinterpret_cast<struct sockaddr *>(&dst), sizeof(dst)) == 0) {
+            struct sockaddr_in src {};
+            socklen_t slen = sizeof(src);
+            if (::getsockname(fd, reinterpret_cast<struct sockaddr *>(&src), &slen) == 0
+                && src.sin_family == AF_INET) {
+                char ip[64];
+                if (inet_ntop(AF_INET, &src.sin_addr, ip, sizeof(ip)) != nullptr) {
+                    std::string out(ip);
+                    if (!out.empty() && out != "0.0.0.0" && out != "127.0.0.1") {
+                        ::close(fd);
+                        return out;
+                    }
+                }
+            }
+        }
+        ::close(fd);
+    }
+    return std::string();
+}
+
 // 自适应选监听端口：6881 → 51413 → 16881 → 40000 → 49500 → 临时端口；全失败返回 -1
 static int pickListenPort(std::string &diag)
 {
@@ -920,7 +983,11 @@ napi_value NetCheck(napi_env env, napi_callback_info)
     out += "| lp=" + std::to_string(g_listen_port);
     if (g_session != nullptr) {
         out += " paused=" + std::to_string(g_session->is_paused() ? 1 : 0);
+        bool lis = false;
+        try { lis = g_session->is_listening(); } catch (...) {}
+        out += " lis=" + std::to_string(lis ? 1 : 0);
     }
+    out += " ip=" + g_local_ip;
     g_last_netcheck = out;
     return MakeString(env, out);
 }
@@ -1019,8 +1086,11 @@ napi_value ExportLog(napi_env env, napi_callback_info info)
         ss << "libtorrent: " << LIBTORRENT_VERSION << "\n";
         ss << "saveDir: " << g_save_dir << "\n";
         ss << "listenPort: " << g_listen_port << "  bindDiag: " << g_bind_diag << "\n";
+        ss << "localIp: " << g_local_ip << "  listenIfaces: " << g_listen_ifaces << "\n";
         if (g_session != nullptr) {
-            ss << "sessionPaused: " << (g_session->is_paused() ? 1 : 0) << "\n";
+            ss << "sessionPaused: " << (g_session->is_paused() ? 1 : 0);
+            try { ss << "  isListening: " << (g_session->is_listening() ? 1 : 0); } catch (...) {}
+            ss << "\n";
         } else {
             ss << "session: null\n";
         }
